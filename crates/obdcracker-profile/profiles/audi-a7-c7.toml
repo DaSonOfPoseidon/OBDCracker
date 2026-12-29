@@ -4,24 +4,27 @@
 # (#49) confirmed them. The rest are what `scan --discover` found in the third (#54, engine idling).
 # Every module answered on its request and reply IDs: a VAG reply ID is the request ID + 0x6A,
 # except for the OBD-II pairs. A module's VAG address is given where a source names it for the
-# module, or for seven of them where its own claim does. The head-up display's 0x82 is from an
+# module, or for twelve of them where its own claim does. The head-up display's 0x82 is from an
 # Audi bulletin (J898, "diag. addr. 0082").
 # Brakes 03, acc 13, acc 2 8B, sensor cluster 3B, steering 44 and image processing 8E are from the
 # gateway's installed-module list in car session 6 (#124): its 2A2A table gives each address and its
 # 2A2C table the same slot's request ID (0x713, 0x757, 0x756, 0x721, 0x712, 0x758).
-# Airbag 15, climate 08, parking brake 53, headlight range 55, tire pressure 65, camera 6C and rear
-# lid 6D are each the module's own claim, not confirmed by the gateway: they are in its 2A2A table,
-# but its 2A2C table has no request ID for their slots. Each was matched to its module by the name
-# the module gave at that CAN ID in session 10 (#304). Car session 12 (#334) read each module's F197 and
-# F19E at that CAN ID, and they match the module the profile names. The gateway's 2A2C table still doesn't
-# confirm the addresses themselves (#231). The other modules have none yet.
+# Airbag 15, climate 08, parking brake 53, headlight range 55 and rear lid 6D are each the module's own
+# claim, not confirmed by the gateway: they are in its 2A2A table, but its 2A2C table has no request ID
+# for their slots. Each was matched to its module by the name the module gave at that CAN ID in session
+# 10 (#304). Car session 12 (#334) read each module's F197 and F19E at that CAN ID, and they match the
+# module the profile names. Rear climate 28, top view 6C, night vision 84, camera 85, belt tensioners 8F
+# and 90 and scr AC are matched the same way, by the F197 and F19E in `tests/data/a7-did-replies.txt`.
+# The gateway's 2A2C table still doesn't confirm the addresses themselves (#231); docs/profiles.md names
+# the scans and the bulletin that do. The parking aid has none: 10 is also one of the TP2.0 addresses
+# below.
 # Standard identification DIDs (0xF180..=0xF19F) need no entry; they're listed here to give their
 # length, which lets a scan read several in one request. Each length is the data (not the whole
 # reply) this car's module sent in #49 or #54, so it holds for these ECU variants (part numbers),
 # not every A7; `tests/data/a7-did-replies.txt` keeps those replies, and a test checks each length
 # against them. A DID the module refused has no length. F18B (manufacture date) is listed to show it
 # as bytes: it's BCD, such as 13 11 19, and all zeros when unset. 0x0600 (VW coding) is listed on
-# every module that answered it in #86, so a scan reads it; the sensor cluster, tire pressure and
+# every module that answered it in #86, so a scan reads it; the sensor cluster, scr and
 # parking brake refused it as out of range, and the transmission wasn't asked. The rest are VAG
 # extras. The head-up display's DIDs below 0x1000 are what the #86 sweeps found; their meanings
 # aren't known yet. The gateway's 0x0664..=0x0754 are what the #92 sweep found for its one LIN
@@ -545,6 +548,7 @@ length = 18
 
 [[module]]
 name = "rear climate"
+vag_address = 0x28
 request_id = 0x71A
 response_id = 0x784
 protocol = "uds"
@@ -903,7 +907,7 @@ length = 5
 
 [[module]]
 name = "camera"
-vag_address = 0x6C
+vag_address = 0x85
 request_id = 0x726
 response_id = 0x790
 protocol = "uds"
@@ -958,6 +962,7 @@ length = 4
 
 [[module]]
 name = "night vision"
+vag_address = 0x84
 request_id = 0x727
 response_id = 0x791
 protocol = "uds"
@@ -1017,8 +1022,8 @@ decode = "hex"
 length = 2
 
 [[module]]
-name = "tire pressure"
-vag_address = 0x65
+name = "scr"
+vag_address = 0xAC
 request_id = 0x72A
 response_id = 0x794
 protocol = "uds"
@@ -1379,6 +1384,7 @@ length = 6
 
 [[module]]
 name = "belt tensioner left"
+vag_address = 0x8F
 request_id = 0x75E
 response_id = 0x7C8
 protocol = "uds"
@@ -1439,6 +1445,7 @@ length = 18
 
 [[module]]
 name = "belt tensioner right"
+vag_address = 0x90
 request_id = 0x75F
 response_id = 0x7C9
 protocol = "uds"
@@ -1499,6 +1506,7 @@ length = 18
 
 [[module]]
 name = "top view"
+vag_address = 0x6C
 request_id = 0x769
 response_id = 0x7D3
 protocol = "uds"

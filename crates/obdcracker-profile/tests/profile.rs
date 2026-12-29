@@ -313,14 +313,19 @@ fn a7_profile_gives_the_gateway_listed_modules_their_vag_address() {
 
 #[test]
 fn a7_profile_pins_the_modules_own_claimed_vag_addresses() {
-    // Each address is the module's own claim, from the name it gave at that CAN ID in session 10
-    // (#304); the gateway's 2A2C table has no request ID for these slots (#231).
+    // Each address is the module's own claim, from the name it gave at that CAN ID; the gateway's
+    // 2A2C table has no request ID for these slots (#231). Sources: docs/profiles.md.
     let a7 = Profile::builtin("a7").unwrap();
     for (name, address, request) in [
         ("airbag", 0x15, 0x715),
         ("rear lid", 0x6D, 0x723),
-        ("camera", 0x6C, 0x726),
-        ("tire pressure", 0x65, 0x72A),
+        ("rear climate", 0x28, 0x71A),
+        ("top view", 0x6C, 0x769),
+        ("night vision", 0x84, 0x727),
+        ("camera", 0x85, 0x726),
+        ("belt tensioner left", 0x8F, 0x75E),
+        ("belt tensioner right", 0x90, 0x75F),
+        ("scr", 0xAC, 0x72A),
         ("climate", 0x08, 0x746),
         ("parking brake", 0x53, 0x752),
         ("headlight range", 0x55, 0x754),
@@ -359,12 +364,7 @@ fn a7_profile_has_the_expected_uds_modules() {
     assert_eq!(a7.modules.len(), 24);
     // Each reads its coding, except the transmission and the three modules that refused 0600 as
     // out of range in #86.
-    let no_coding = [
-        "transmission",
-        "sensor cluster",
-        "tire pressure",
-        "parking brake",
-    ];
+    let no_coding = ["transmission", "sensor cluster", "scr", "parking brake"];
     for module in &a7.modules {
         assert_eq!(
             module.dids.iter().any(|did| did.id == 0x0600),
