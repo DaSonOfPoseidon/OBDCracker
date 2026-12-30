@@ -217,7 +217,7 @@ credits it, and none of it is in this repo.
   which a comment shows: a wrong length makes a correct reply read as malformed. The name is the first signal's of the
   first command listing the DID, on one line, or `DID XXXX` when that is blank. `din` `03`, or a `diagnosticLevel` of
   `03` for a command without `din`, gives `session = "extended"`; a DID listed for both sessions gets the default one,
-  with a note.
+  with a note. A DID listed more than once is one entry, with the largest size, `unverified` if any of them is.
 - **Unverified:** `dbg`, or a `dbgfilter` that includes the year (an empty one includes every year), keeps the entry
   and marks it `unverified` in its comment. A module whose every command is marked says so too.
 - **Names:** `7E0` is `engine` and `7E1` `transmission`, which `fingerprint` looks up; the others are `module XXX` by

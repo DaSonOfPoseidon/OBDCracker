@@ -1,5 +1,6 @@
 //! A profile drafted from what was observed or imported, to be reviewed before use: see
-//! [`docs/profiles.md#drafting-a-profile`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/profiles.md#drafting-a-profile).
+//! [`docs/profiles.md#drafting-a-profile`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/profiles.md#drafting-a-profile)
+//! and [`#importing-an-obdb-signalset`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/profiles.md#importing-an-obdb-signalset).
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
