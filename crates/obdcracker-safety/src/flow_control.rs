@@ -18,12 +18,14 @@ const OBD_RESPONSE_IDS: core::ops::RangeInclusive<u32> = 0x7E8..=0x7EF;
 const OBD_REQUEST_OFFSET: u32 = 8;
 
 /// A flow control frame the policy issued for a module's first frame: continue-to-send, sent to
-/// that module's physical request ID. Only a [`ReplyWindow`] can create one, and it is neither
+/// that module's physical request ID, behind its extended-address byte if it has one
+/// ([`Target::PhysicalExtended`]). Only a [`ReplyWindow`] can create one, and it is neither
 /// `Clone` nor `Copy`, so each token goes out at most once.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ApprovedFlowControl {
     destination: u32,
     is_29_bit: bool,
+    address: Option<u8>,
     frame: obdcracker_core::isotp::CanData,
 }
 
@@ -41,7 +43,13 @@ impl ApprovedFlowControl {
         self.is_29_bit
     }
 
-    /// The frame's data bytes, unpadded: `30 00 00`.
+    /// The extended-address byte the frame starts with, for a sub-addressed module, else `None`.
+    #[must_use]
+    pub fn address(&self) -> Option<u8> {
+        self.address
+    }
+
+    /// The frame's data bytes, unpadded: `30 00 00`, or with the address first, `2A 30 00 00`.
     #[must_use]
     pub fn data(&self) -> &[u8] {
         self.frame.as_bytes()
@@ -51,8 +59,9 @@ impl ApprovedFlowControl {
 /// What [`ReplyWindow::feed`] made of one frame.
 #[derive(Debug, PartialEq, Eq)]
 pub enum FeedOutcome {
-    /// Not from a module this window answers, or (with no known reply ID) not a frame it can
-    /// use. Foreign traffic is normal on a bus, so this is not an error.
+    /// Not from a module this window answers (another CAN ID, or on a shared reply ID another
+    /// extended address), or (with no known reply ID) not a frame it can use. Foreign traffic is
+    /// normal on a bus, so this is not an error.
     Ignored,
     /// The frame was taken; keep feeding frames.
     Pending,
@@ -97,7 +106,8 @@ enum Sources {
 ///
 /// 1. The reassembler asked for flow control: a real first frame or block boundary.
 /// 2. The source matches the request: for the broadcast, `0x7E8..=0x7EF`; for a physical target,
-///    its [`Approved::reply_id`].
+///    its [`Approved::reply_id`]; for a [`Target::PhysicalExtended`], that ID with the target's
+///    address as the frame's first byte.
 /// 3. The destination is that source's physical request ID: the source minus 8 for the
 ///    broadcast (never 0x7DF), or the request's own target ID.
 /// 4. The status is continue-to-send. Wait and overflow are never minted.
@@ -107,6 +117,10 @@ enum Sources {
 /// reply's echoed service and ID**, as `exchange` does, because the window can't tell who sent
 /// it. A first frame gives [`FeedOutcome::NoFlowControl`], and consecutive frames are ignored.
 ///
+/// For a sub-addressed module every frame, the flow control included, starts with the address
+/// byte. A frame from its reply ID with another byte, or with none, belongs to another module
+/// that shares the ID: it is [`FeedOutcome::Ignored`] and the transfer under way goes on.
+///
 /// A reply of up to [`MAX_SHORT_PAYLOAD`] bytes fits. A first frame that announces more (the
 /// 32-bit length escape) is an [`Error::Overflow`]: no token, so the module never sends the rest.
 ///
@@ -114,6 +128,8 @@ enum Sources {
 #[derive(Debug)]
 pub struct ReplyWindow {
     sources: Sources,
+    // The extended address of the module asked, if it has one.
+    address: Option<u8>,
     reassemblers: BTreeMap<u32, Reassembler<Vec<u8>>>,
 }
 
@@ -122,18 +138,15 @@ impl ReplyWindow {
     ///
     /// # Errors
     ///
-    /// [`Rejection::WrongTarget`] for a TP2.0 request (TP2.0 acknowledges its own frames and has
-    /// no ISO-TP flow control) and for a [`Target::PhysicalExtended`] one, which windows don't
-    /// handle yet.
+    /// [`Rejection::WrongTarget`] for a TP2.0 request: TP2.0 acknowledges its own frames and has
+    /// no ISO-TP flow control.
     pub fn open(request: &Approved) -> Result<Self, Rejection> {
         let sources = match request.target() {
-            // A sub-addressed module's flow control needs its address byte, which a window
-            // doesn't give it yet (#112).
-            Target::Tp20Setup(_) | Target::Tp20Channel(_) | Target::PhysicalExtended { .. } => {
-                return Err(Rejection::WrongTarget);
-            }
+            Target::Tp20Setup(_) | Target::Tp20Channel(_) => return Err(Rejection::WrongTarget),
             Target::ObdFunctional => Sources::Broadcast,
-            target @ (Target::Physical(_) | Target::Physical29(_)) => match request.reply_id() {
+            target @ (Target::Physical(_)
+            | Target::Physical29(_)
+            | Target::PhysicalExtended { .. }) => match request.reply_id() {
                 Some(reply) => Sources::Module {
                     reply,
                     request: target.can_id(),
@@ -144,6 +157,7 @@ impl ReplyWindow {
         };
         Ok(Self {
             sources,
+            address: request.target().extended_address(),
             reassemblers: BTreeMap::new(),
         })
     }
@@ -155,8 +169,18 @@ impl ReplyWindow {
     /// The ISO-TP error for a frame from a module this window answers that doesn't parse or fit
     /// its transfer. That module's transfer is dropped; the other modules' are untouched.
     pub fn feed(&mut self, source: u32, bytes: &[u8]) -> Result<FeedOutcome, Error> {
+        // Another module's frame on a shared reply ID, or one too short to say whose it is.
+        if self
+            .address
+            .is_some_and(|address| bytes.first() != Some(&address))
+        {
+            return Ok(FeedOutcome::Ignored);
+        }
+        let addressing = self
+            .address
+            .map_or(Addressing::Normal, Addressing::Extended);
         let destination = match self.sources {
-            Sources::Unknown => return Ok(Self::feed_unknown(source, bytes)),
+            Sources::Unknown => return Ok(Self::feed_unknown(source, bytes, addressing)),
             Sources::Broadcast if OBD_RESPONSE_IDS.contains(&source) => {
                 (source - OBD_REQUEST_OFFSET, false)
             }
@@ -170,7 +194,7 @@ impl ReplyWindow {
         let reassembler = self
             .reassemblers
             .entry(source)
-            .or_insert_with(|| Reassembler::new(vec![0; MAX_SHORT_PAYLOAD], Addressing::Normal));
+            .or_insert_with(|| Reassembler::new(vec![0; MAX_SHORT_PAYLOAD], addressing));
         match reassembler.feed(bytes)? {
             Progress::Pending => Ok(FeedOutcome::Pending),
             Progress::Complete(payload) => Ok(FeedOutcome::Complete {
@@ -183,10 +207,11 @@ impl ReplyWindow {
                     status: FlowStatus::ContinueToSend,
                     ..asked
                 }
-                .encode(Addressing::Normal)?;
+                .encode(addressing)?;
                 Ok(FeedOutcome::SendFlowControl(ApprovedFlowControl {
                     destination: destination.0,
                     is_29_bit: destination.1,
+                    address: self.address,
                     frame,
                 }))
             }
@@ -194,8 +219,8 @@ impl ReplyWindow {
     }
 
     // With no known module, only a whole single frame is of use, and nothing is ever started.
-    fn feed_unknown(source: u32, bytes: &[u8]) -> FeedOutcome {
-        match Frame::parse(bytes, Addressing::Normal) {
+    fn feed_unknown(source: u32, bytes: &[u8], addressing: Addressing) -> FeedOutcome {
+        match Frame::parse(bytes, addressing) {
             Ok(Frame::Single(payload)) => FeedOutcome::Complete {
                 source,
                 payload: payload.to_vec(),

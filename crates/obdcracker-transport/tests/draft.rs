@@ -768,6 +768,24 @@ fn a_sub_addressed_module_is_left_out_not_read_as_a_plain_one() {
     );
 }
 
+// The flow control a raw-CAN backend logs for a sub-addressed module's long reply is no request
+// of its own.
+#[test]
+fn a_sub_addressed_flow_control_line_adds_nothing_to_a_draft() {
+    let request = addressed("tx", "750", "2A", "22 F1 87");
+    let flow_control = addressed("tx", "750", "2A", "30 00 00");
+    let reply = addressed("rx", "758", "2A", "62 F1 87 41");
+    let engine = read("7E0", "7E8", 0xF187, b"A");
+    let mut with = engine.to_vec();
+    with.extend([request.clone(), flow_control, reply.clone()]);
+    let mut without = engine.to_vec();
+    without.extend([request, reply]);
+    let (with, without) = (drafted(&with), drafted(&without));
+    assert_eq!(with.notes, without.notes);
+    assert_eq!(ids(&with), ids(&without));
+    assert_eq!(ids(&with), [(0x7E0, 0x7E8)]);
+}
+
 #[test]
 fn a_plain_module_on_a_sub_addressed_ones_ids_is_left_out() {
     let request = addressed("tx", "750", "2A", "22 F1 87");

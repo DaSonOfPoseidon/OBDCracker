@@ -8,7 +8,7 @@ use proptest::prelude::*;
 
 use super::port::{CanPort, Filter, PortEvent, RxFrame, TxFrame};
 use super::{Limits, RawCan};
-use crate::{Error, Expect, LinkEvent, Timing, Transport, exchange};
+use crate::{Error, Expect, LinkEvent, Response, Timing, Transport, exchange};
 
 pub(in crate::raw) mod timing;
 pub(in crate::raw) mod tp20;
@@ -1383,34 +1383,283 @@ fn a_leftover_reply_past_the_limit_cannot_answer_the_next_request() {
     );
 }
 
-// ---- #112: no flow control or frame carries an address byte yet
+// ---- #112: modules behind one CAN ID, told apart by the extended address
+
+// A request to the module at `address` behind 0x750, which the policy knows along with 0x0F,
+// 0x2A and 0x40, all answering on 0x758.
+fn behind_750(address: u8, payload: &[u8]) -> obdcracker_safety::Approved {
+    let modules = [0x0F, 0x2A, 0x40].map(|address| obdcracker_safety::ModuleIds {
+        request: 0x750,
+        reply: 0x758,
+        address: Some(address),
+    });
+    Policy::read_only()
+        .narrowed_to(&modules)
+        .unwrap()
+        .approve(
+            Protocol::Uds,
+            Target::physical_extended(0x750, address),
+            payload,
+        )
+        .unwrap()
+}
+
+// The frames the module at `address` sends for `payload`: a single frame, or a first frame and
+// its consecutive frames.
+fn sub_frames(address: u8, payload: &[u8]) -> Vec<Vec<u8>> {
+    let len = payload.len();
+    if len <= 6 {
+        let mut single = vec![address, u8::try_from(len).unwrap()];
+        single.extend(payload);
+        return vec![single];
+    }
+    let mut first = vec![
+        address,
+        0x10 | u8::try_from(len >> 8).unwrap(),
+        u8::try_from(len & 0xFF).unwrap(),
+    ];
+    first.extend(&payload[..5]);
+    let consecutive = payload[5..].chunks(6).enumerate().map(|(i, chunk)| {
+        let mut data = vec![address, 0x20 | u8::try_from((i + 1) & 0x0F).unwrap()];
+        data.extend(chunk);
+        data.resize(8, 0);
+        data
+    });
+    std::iter::once(first).chain(consecutive).collect()
+}
+
+fn on_758(frames: &[Vec<u8>]) -> Vec<PortEvent> {
+    frames.iter().map(|data| frame(0x758, data)).collect()
+}
+
+// The module at `address` answering any single-frame request with `reply`, and the rest of it
+// once its flow control comes.
+fn body_module(address: u8, reply: &[u8]) -> Fake {
+    let frames = sub_frames(address, reply);
+    Fake::answering(move |sent| {
+        if sent.id != 0x750 || sent.data[0] != address {
+            return Vec::new();
+        }
+        match sent.data[1] >> 4 {
+            0 => on_758(&frames[..1]),
+            3 => on_758(&frames[1..]),
+            _ => Vec::new(),
+        }
+    })
+}
+
+fn from_2a(payload: &[u8]) -> Response {
+    Response::new(0x758, payload.to_vec()).with_address(Some(0x2A))
+}
 
 #[test]
-fn a_sub_addressed_request_is_refused_with_nothing_written_or_filtered() {
-    let policy = Policy::read_only()
-        .narrowed_to(&[obdcracker_safety::ModuleIds {
-            request: 0x750,
-            reply: 0x758,
-            address: Some(0x0F),
-        }])
-        .unwrap();
-    let mut can = raw(Fake::default());
-    for payload in [
-        &[0x22, 0xF1, 0x87][..],
-        &[0x22, 0xF1, 0x87, 0xF1, 0x89, 0xF1, 0x90],
-    ] {
-        let request = policy
-            .approve(
-                Protocol::Uds,
-                Target::physical_extended(0x750, 0x0F),
-                payload,
-            )
-            .unwrap();
-        let refused = can.send(&request);
-        assert!(
-            matches!(&refused, Err(Error::Adapter(why)) if why.contains("sub-addressed")),
-            "{refused:?}"
+fn every_frame_of_a_sub_addressed_request_starts_with_its_address() {
+    let pad = 0xAA;
+    let cases: [(usize, Vec<[u8; 8]>); 4] = [
+        (6, vec![[0x2A, 0x06, 0x19, 1, 2, 3, 4, 5]]),
+        (
+            7,
+            vec![
+                [0x2A, 0x10, 0x07, 0x19, 1, 2, 3, 4],
+                [0x2A, 0x21, 5, 6, pad, pad, pad, pad],
+            ],
+        ),
+        (
+            11,
+            vec![
+                [0x2A, 0x10, 0x0B, 0x19, 1, 2, 3, 4],
+                [0x2A, 0x21, 5, 6, 7, 8, 9, 10],
+            ],
+        ),
+        (
+            12,
+            vec![
+                [0x2A, 0x10, 0x0C, 0x19, 1, 2, 3, 4],
+                [0x2A, 0x21, 5, 6, 7, 8, 9, 10],
+                [0x2A, 0x22, 11, pad, pad, pad, pad, pad],
+            ],
+        ),
+    ];
+    for (len, expected) in cases {
+        let mut can = raw(Fake::answering(|sent| {
+            if sent.data[1] >> 4 == 1 {
+                vec![frame(0x758, &[0x2A, 0x30, 0, 0])]
+            } else {
+                Vec::new()
+            }
+        }));
+        let mut payload = vec![0x19];
+        payload.extend((1..len).map(|i| u8::try_from(i).unwrap()));
+        can.send(&behind_750(0x2A, &payload)).unwrap();
+        let written = can.port.written();
+        assert!(written.iter().all(|f| f.id == 0x750 && !f.extended));
+        let data: Vec<[u8; 8]> = written
+            .iter()
+            .map(|f| f.data.as_slice().try_into().unwrap())
+            .collect();
+        assert_eq!(data, expected, "{len}");
+        assert_eq!(
+            can.port.filters(),
+            [vec![Filter {
+                id: 0x758,
+                mask: 0x7FF,
+                extended: false
+            }]]
         );
     }
-    assert!(can.port.log.is_empty(), "{:?}", can.port.log);
+}
+
+#[test]
+fn a_sub_addressed_reply_of_each_edge_length_is_read_with_its_address() {
+    for len in [6, 7, 4095] {
+        let reply = payload_of(len);
+        let mut can = raw(body_module(0x2A, &reply));
+        can.send(&behind_750(0x2A, &[0x22, 0xF1, 0x87])).unwrap();
+        let got = can.recv(Duration::from_secs(1)).unwrap();
+        assert_eq!(got, from_2a(&reply), "{len}");
+        let written = can.port.written();
+        assert_eq!(
+            written[0].data,
+            [0x2A, 3, 0x22, 0xF1, 0x87, 0xAA, 0xAA, 0xAA]
+        );
+        if len == 6 {
+            assert_eq!(written.len(), 1);
+        } else {
+            assert_eq!(written.len(), 2, "{len}");
+            assert_eq!(written[1].id, 0x750);
+            assert_eq!(written[1].data, [0x2A, 0x30, 0, 0, 0xAA, 0xAA, 0xAA, 0xAA]);
+        }
+    }
+}
+
+#[test]
+fn another_modules_frames_on_the_shared_reply_id_leave_the_reply_alone() {
+    let reply = payload_of(20);
+    let ours = sub_frames(0x2A, &reply);
+    let other: Vec<Vec<u8>> = vec![
+        // Response-pending, a first frame, a consecutive frame and a flow control of its own.
+        vec![0x40, 0x03, 0x7F, 0x22, 0x78],
+        vec![0x40, 0x10, 0x14, 0x62, 0xF1, 0x87, 1, 2],
+        vec![0x40, 0x21, 3, 4, 5, 6, 7, 8],
+        vec![0x40, 0x30, 0x00, 0x00],
+        vec![0x40],
+        vec![],
+    ];
+    let mut after_flow_control = vec![ours[1].clone()];
+    after_flow_control.extend(other.clone());
+    after_flow_control.extend(ours[2..].to_vec());
+    let first = ours[0].clone();
+    let mut can = raw(Fake::answering(move |sent| match sent.data[1] >> 4 {
+        0 => on_758(std::slice::from_ref(&first)),
+        _ => on_758(&after_flow_control),
+    }));
+    can.send(&behind_750(0x2A, &[0x22, 0xF1, 0x87])).unwrap();
+    assert_eq!(can.recv(SHORT), Ok(from_2a(&reply)));
+    assert_eq!(can.recv(SHORT), Err(Error::Timeout));
+    // One flow control, ours.
+    assert_eq!(can.port.written().len(), 2);
+    assert_eq!(can.port.written()[1].data[..2], [0x2A, 0x30]);
+    // The log still says what the others sent.
+    assert_eq!(
+        unread_lines(&mut can),
+        [
+            "758 40 03 7F 22 78",
+            "758 40 10 14 62 F1 87 01 02",
+            "758 40 21 03 04 05 06 07 08",
+            "758 40 30 00 00",
+            "758 40",
+            "758 ",
+        ]
+    );
+}
+
+#[test]
+fn another_modules_flow_control_does_not_pace_a_sub_addressed_request() {
+    let long = [0x22, 0xF1, 0x87, 0xF1, 0x89, 0xF1, 0x90];
+    // Overflow, then one frame a block with 127 ms between: neither is for us.
+    let other = [[0x40, 0x32, 0, 0], [0x40, 0x30, 0x01, 0x7F]];
+    let mut can = raw(Fake::answering(move |sent| {
+        if sent.data[1] >> 4 != 1 {
+            return Vec::new();
+        }
+        let mut events: Vec<PortEvent> = other.iter().map(|data| frame(0x758, data)).collect();
+        events.push(frame(0x758, &[0x2A, 0x30, 0, 0]));
+        events
+    }));
+    can.send(&behind_750(0x2A, &long)).unwrap();
+    assert_eq!(can.port.written().len(), 2);
+    assert_eq!(unread_lines(&mut can).len(), 2);
+    // Only the other module's: ours never came.
+    let mut can = raw(Fake::answering(|_| vec![frame(0x758, &[0x40, 0x30, 0, 0])]));
+    assert_eq!(
+        can.send(&behind_750(0x2A, &long)),
+        Err(Error::Adapter(
+            "no flow control from 758 within 60ms".to_owned()
+        ))
+    );
+    assert_eq!(can.port.written().len(), 1);
+}
+
+#[test]
+fn a_late_reply_from_the_module_asked_before_is_not_this_ones() {
+    let late = sub_frames(0x0F, &[0x62, 0xF1, 0x87, 0x0F]);
+    let ours = sub_frames(0x2A, &[0x62, 0xF1, 0x87, 0x2A]);
+    let mut can = raw(Fake::answering(move |sent| {
+        if sent.data[0] == 0x2A {
+            let mut events = on_758(&late);
+            events.extend(on_758(&ours));
+            events
+        } else {
+            Vec::new()
+        }
+    }));
+    can.send(&behind_750(0x0F, &[0x22, 0xF1, 0x87])).unwrap();
+    assert_eq!(can.recv(SHORT), Err(Error::Timeout));
+    can.send(&behind_750(0x2A, &[0x22, 0xF1, 0x87])).unwrap();
+    assert_eq!(can.recv(SHORT), Ok(from_2a(&[0x62, 0xF1, 0x87, 0x2A])));
+    assert_eq!(can.recv(SHORT), Err(Error::Timeout));
+    assert_eq!(unread_lines(&mut can), ["758 0F 04 62 F1 87 0F"]);
+}
+
+#[test]
+fn a_short_or_bad_frame_counts_only_with_the_modules_address() {
+    let reply = payload_of(20);
+    let ours = sub_frames(0x2A, &reply);
+    // Frames with no byte to say whose they are, or another's, in the middle of the transfer.
+    let mut can = raw(Fake::default());
+    can.send(&behind_750(0x2A, &[0x22, 0xF1, 0x87])).unwrap();
+    can.port.inbox.extend(on_758(&ours[..2]));
+    can.port
+        .inbox
+        .extend(on_758(&[vec![], vec![0x40], vec![0x40, 0x40, 0x00]]));
+    can.port.inbox.extend(on_758(&ours[2..]));
+    assert_eq!(can.recv(SHORT), Ok(from_2a(&reply)));
+    // The module's own bad frame ends its transfer, and both are kept for the log.
+    for bad in [vec![0x2A], vec![0x2A, 0x40, 0x00]] {
+        let mut can = raw(Fake::default());
+        can.send(&behind_750(0x2A, &[0x22, 0xF1, 0x87])).unwrap();
+        can.port.inbox.extend(on_758(&ours[..2]));
+        can.port.inbox.push_back(frame(0x758, &bad));
+        can.port.inbox.extend(on_758(&ours[2..]));
+        assert_eq!(can.recv(SHORT), Err(Error::Timeout), "{bad:02X?}");
+        let unread = unread_lines(&mut can);
+        assert!(
+            unread.iter().any(|line| line.starts_with("758 2A 10 14")),
+            "{unread:?}"
+        );
+    }
+}
+
+#[test]
+fn exchange_reads_a_sub_addressed_module() {
+    let mut can = raw(Fake::answering(|_| {
+        on_758(&[
+            // The same DID from another module, then ours.
+            vec![0x40, 0x04, 0x62, 0xF1, 0x87, 0x40],
+            vec![0x2A, 0x04, 0x62, 0xF1, 0x87, 0x2A],
+        ])
+    }));
+    let request = behind_750(0x2A, &[0x22, 0xF1, 0x87]);
+    let replies = exchange(&mut can, &request, Expect::Module(0x758), Timing::default()).unwrap();
+    assert_eq!(replies, [from_2a(&[0x62, 0xF1, 0x87, 0x2A])]);
 }

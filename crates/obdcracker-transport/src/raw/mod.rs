@@ -122,6 +122,10 @@ impl Default for Limits {
 struct Open {
     window: ReplyWindow,
     is_29_bit: bool,
+    // The extended address of the module asked, if it has one.
+    address: Option<u8>,
+    // Its reply ID, when other modules answer on it too.
+    shared_reply: Option<u32>,
 }
 
 /// ISO-TP and VW TP2.0 over one CAN port.
@@ -392,13 +396,14 @@ impl<P: CanPort> RawCan<P> {
         if frame.extended != open.is_29_bit {
             return None;
         }
+        let (address, shared_reply) = (open.address, open.shared_reply);
         let outcome = open.window.feed(frame.id, &frame.data);
         // Anything but a consecutive frame that fits ends the transfer the source had half-sent
         // (a single or first frame starts another, and a bad frame leaves the receiver idle).
         // That is reported now, or a reply that completes would take its evidence with it.
         if !matches!(outcome, Ok(FeedOutcome::Ignored))
             && !matches!(
-                Frame::parse(&frame.data, Addressing::Normal),
+                Frame::parse(&frame.data, addressing_of(address)),
                 Ok(Frame::Consecutive { .. })
             )
         {
@@ -408,8 +413,11 @@ impl<P: CanPort> RawCan<P> {
             Ok(FeedOutcome::Complete { source, payload }) => {
                 // The response is logged when it is returned.
                 self.partial.retain(|(from, ..)| *from != source);
-                self.ready
-                    .push_back(Response::new(source, payload).at_bus_time(frame.time));
+                self.ready.push_back(
+                    Response::new(source, payload)
+                        .with_address(address)
+                        .at_bus_time(frame.time),
+                );
                 None
             }
             Ok(FeedOutcome::SendFlowControl(token)) => {
@@ -427,7 +435,17 @@ impl<P: CanPort> RawCan<P> {
                 ));
                 None
             }
-            Ok(FeedOutcome::Ignored) => None,
+            Ok(FeedOutcome::Ignored) => {
+                // Another module's frame on the reply ID: a filter can't keep it out, and
+                // nothing will read it.
+                if shared_reply == Some(frame.id) {
+                    self.push_event(LinkEvent::Unread {
+                        at: SystemTime::now(),
+                        line: frame_line(frame),
+                    });
+                }
+                None
+            }
             Err(e) => {
                 self.keep(frame);
                 self.note(format!("dropped a frame from {:03X}: {e}", frame.id));
@@ -449,7 +467,8 @@ impl<P: CanPort> RawCan<P> {
 
     fn transmit(&mut self, request: &Approved) -> Result<(), Error> {
         let target = request.target();
-        let mut segmenter = Segmenter::new(request.payload(), Addressing::Normal)
+        let addressing = addressing_of(target.extended_address());
+        let mut segmenter = Segmenter::new(request.payload(), addressing)
             .map_err(|e| Error::Adapter(format!("can't frame the request: {e}")))?;
         loop {
             match segmenter.step() {
@@ -481,6 +500,7 @@ impl<P: CanPort> RawCan<P> {
         let reply = request.reply_id().ok_or_else(|| {
             Error::Adapter("a multi-frame request needs a known reply ID".to_owned())
         })?;
+        let addressing = addressing_of(request.target().extended_address());
         let mut waits = 0;
         let mut deadline = Instant::now() + self.limits.flow_control;
         loop {
@@ -504,7 +524,7 @@ impl<P: CanPort> RawCan<P> {
             let frame = self.frame_of(event)?;
             if frame.id == reply
                 && frame.extended == is_29_bit
-                && let Ok(Frame::FlowControl(fc)) = Frame::parse(&frame.data, Addressing::Normal)
+                && let Ok(Frame::FlowControl(fc)) = Frame::parse(&frame.data, addressing)
             {
                 if fc.status == FlowStatus::Wait {
                     waits += 1;
@@ -544,14 +564,14 @@ impl<P: CanPort> RawCan<P> {
 impl<P: CanPort> Transport for RawCan<P> {
     fn send(&mut self, request: &Approved) -> Result<(), Error> {
         self.check()?;
-        crate::refuse_sub_address(request)?;
         let target = request.target();
         if request.protocol() == Protocol::Tp20Channel
             || matches!(target, Target::Tp20Setup(_) | Target::Tp20Channel(_))
         {
             return self.send_tp20(request);
         }
-        if request.payload().len() > Addressing::Normal.max_single_frame()
+        let address = target.extended_address();
+        if request.payload().len() > addressing_of(address).max_single_frame()
             && request.reply_id().is_none()
         {
             return Err(Error::Adapter(
@@ -564,6 +584,8 @@ impl<P: CanPort> Transport for RawCan<P> {
         self.window = Some(Open {
             window,
             is_29_bit: target.is_29_bit(),
+            address,
+            shared_reply: address.and(request.reply_id()),
         });
         let sent = self.transmit(request);
         if sent.is_err() {
@@ -631,6 +653,10 @@ impl<P: CanPort> Transport for RawCan<P> {
         }
         events
     }
+}
+
+fn addressing_of(address: Option<u8>) -> Addressing {
+    address.map_or(Addressing::Normal, Addressing::Extended)
 }
 
 fn frame_line(frame: &RxFrame) -> String {

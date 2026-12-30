@@ -13,9 +13,10 @@ use crate::{
 /// Wraps a transport and appends every request, and every reply the transport returns, to a JSON
 /// Lines file. Requests are logged before they are sent, so a send that crashes the program is
 /// still on record, and so are the flow control frames a transport sends while it receives
-/// ([`Transport::recv_logged`]), as `"dir":"tx"`. A request to a sub-addressed module, and a reply
-/// from one, also has its extended-address byte as `"address"`, two hex digits; other lines don't
-/// have the key. After every call it also logs the transport's
+/// ([`Transport::recv_logged`]), as `"dir":"tx"`. A request to a sub-addressed module, the flow
+/// control sent to it and a reply from it also have its extended-address byte as `"address"`, two
+/// hex digits, and their `"payload"` is without that byte; other lines don't have the key. After
+/// every call it also logs the transport's
 /// [`LinkEvent`]s: commands to the adapter (`"dir":"cmd"`), the frames a driver wrote to send a
 /// request in segments and the flow control it read (`"dir":"tx_frame"` and `"dir":"rx_frame"`,
 /// with the ID and the 8 data bytes as `"payload"`), reply lines nobody read before the
@@ -203,8 +204,10 @@ impl<T: Transport> Transport for Audited<T> {
         self.settled = false;
         let (log, link) = (&mut self.log, &self.link);
         let received = self.inner.recv_logged(timeout, &mut |token| {
-            // No reply window gives a sub-addressed module flow control yet (#112).
-            let fields = frame_fields("tx", token.destination_id(), None, token.data());
+            let address = token.address();
+            // The frame starts with the address byte, which has its own key.
+            let payload = &token.data()[usize::from(address.is_some())..];
+            let fields = frame_fields("tx", token.destination_id(), address, payload);
             write_line(log, link, SystemTime::now(), &fields)?;
             before_send(token)
         });

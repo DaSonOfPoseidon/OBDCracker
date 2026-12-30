@@ -1318,7 +1318,7 @@ fn fingerprint_modules(cli: &Cli) -> Result<Vec<UdsModule>, String> {
             absent.push(wanted);
             continue;
         };
-        // Extended addressing and other protocols need support the transports don't have yet.
+        // The CLI doesn't read sub-addressed modules (#112) or other protocols yet.
         if module.protocol != Protocol::Uds || module.extended_address.is_some() {
             return Err(format!(
                 "profile {name}'s {wanted} module isn't plain UDS, which fingerprint needs"
@@ -2072,7 +2072,7 @@ fn scan_modules(cli: &Cli) -> Vec<ScanModule> {
     };
     let mut modules = Vec::with_capacity(profile.modules.len());
     for module in &profile.modules {
-        // Extended addressing and other protocols need support the transports don't have yet.
+        // The CLI doesn't read sub-addressed modules (#112) or other protocols yet.
         if module.protocol != Protocol::Uds || module.extended_address.is_some() {
             eprintln!(
                 "skipping {}: it isn't plain UDS, which scan needs",

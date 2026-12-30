@@ -16,7 +16,7 @@
 //!
 //! ```compile_fail
 //! // Nor can a flow control frame, so one goes only in answer to an approved request.
-//! let forged = obdcracker_safety::ApprovedFlowControl { destination: 0x7DF, is_29_bit: false, frame: todo!() };
+//! let forged = obdcracker_safety::ApprovedFlowControl { destination: 0x7DF, is_29_bit: false, address: None, frame: todo!() };
 //! ```
 
 mod flow_control;
@@ -71,8 +71,8 @@ pub enum Target {
     /// An open VW TP2.0 channel: the 11-bit ID the module gave the tester to send on.
     Tp20Channel(u32),
     /// One of the modules behind an 11-bit request ID that they share, told apart by the ISO-TP
-    /// extended address: the first data byte of every frame to it and from it. No transport can
-    /// send to one yet. See
+    /// extended address: the first data byte of every frame to it and from it. The raw-CAN
+    /// backends and the simulator send to one; the ELM327/STN driver refuses it for now. See
     /// [`docs/safety.md#addressing`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/safety.md#addressing).
     PhysicalExtended {
         /// The CAN ID the request is sent to.

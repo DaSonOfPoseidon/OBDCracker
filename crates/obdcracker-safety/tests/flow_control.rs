@@ -44,26 +44,189 @@ fn gateway() -> ReplyWindow {
     ReplyWindow::open(&approved).unwrap()
 }
 
-// Its flow control would need the address byte, which no window gives it yet.
-#[test]
-fn a_sub_addressed_module_gets_no_window() {
-    let policy = Policy::read_only()
-        .narrowed_to(&[ModuleIds {
-            request: 0x750,
-            reply: 0x758,
-            address: Some(0x2A),
-        }])
-        .unwrap();
-    let approved = policy
+// A window for the module at `address` behind 0x750, which the policy also knows as 0x0F, 0x2A
+// and 0x40, all answering on 0x758.
+fn behind_750(address: u8) -> ReplyWindow {
+    let modules = [0x0F, 0x2A, 0x40, address].map(|address| ModuleIds {
+        request: 0x750,
+        reply: 0x758,
+        address: Some(address),
+    });
+    let approved = Policy::read_only()
+        .narrowed_to(&modules)
+        .unwrap()
         .approve(
             Protocol::Uds,
-            Target::physical_extended(0x750, 0x2A),
+            Target::physical_extended(0x750, address),
             &UDS_REQUEST,
         )
         .unwrap();
+    ReplyWindow::open(&approved).unwrap()
+}
+
+fn with_address(address: u8, frame: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![address];
+    bytes.extend(frame);
+    bytes
+}
+
+// A 20-byte reply from a sub-addressed module: a first frame, then three consecutive frames.
+const SUB_FIRST: [u8; 7] = [0x10, 0x14, 0x62, 0xF1, 0x87, 1, 2];
+const SUB_REST: [[u8; 7]; 3] = [
+    [0x21, 3, 4, 5, 6, 7, 8],
+    [0x22, 9, 10, 11, 12, 13, 14],
+    [0x23, 15, 16, 17, 0xAA, 0xAA, 0xAA],
+];
+
+fn sub_reply() -> Vec<u8> {
+    let mut reply = vec![0x62, 0xF1, 0x87];
+    reply.extend(1..=17);
+    reply
+}
+
+#[test]
+fn a_sub_addressed_window_mints_one_token_that_starts_with_the_address() {
+    let mut window = behind_750(0x2A);
+    let token = token(window.feed(0x758, &with_address(0x2A, &SUB_FIRST)).unwrap());
+    assert_eq!(token.destination_id(), 0x750);
+    assert!(!token.is_29_bit());
+    assert_eq!(token.address(), Some(0x2A));
+    assert_eq!(token.data(), [0x2A, 0x30, 0x00, 0x00]);
+    for frame in &SUB_REST[..2] {
+        assert_eq!(
+            window.feed(0x758, &with_address(0x2A, frame)).unwrap(),
+            FeedOutcome::Pending
+        );
+    }
     assert_eq!(
-        ReplyWindow::open(&approved).err(),
-        Some(Rejection::WrongTarget)
+        window
+            .feed(0x758, &with_address(0x2A, &SUB_REST[2]))
+            .unwrap(),
+        FeedOutcome::Complete {
+            source: 0x758,
+            payload: sub_reply()
+        }
+    );
+}
+
+#[test]
+fn a_normal_token_has_no_address() {
+    assert_eq!(token(engine().feed(0x7E8, &FIRST).unwrap()).address(), None);
+}
+
+#[test]
+fn another_modules_frames_are_ignored_and_the_transfer_goes_on() {
+    let mut window = behind_750(0x2A);
+    // Another module's first frame mints nothing and starts nothing.
+    assert_eq!(
+        window.feed(0x758, &with_address(0x40, &SUB_FIRST)).unwrap(),
+        FeedOutcome::Ignored
+    );
+    assert_eq!(
+        window.feed(0x758, &with_address(0x2A, &SUB_REST[0])),
+        Err(Error::UnexpectedFrame)
+    );
+    token(window.feed(0x758, &with_address(0x2A, &SUB_FIRST)).unwrap());
+    window
+        .feed(0x758, &with_address(0x2A, &SUB_REST[0]))
+        .unwrap();
+    // None of these touches the transfer: another module's frames, and frames with no byte to
+    // say whose they are.
+    for frame in [
+        &[0x40, 0x10, 0x14, 0x62, 0xF1, 0x87, 1, 2][..],
+        &[0x40, 0x22, 1, 2, 3, 4, 5, 6][..],
+        &[0x40, 0x03, 0x7F, 0x22, 0x78][..],
+        &[0x40, 0x30, 0x00, 0x00][..],
+        &[0x40][..],
+        &[0x40; 9][..],
+        // A module that used normal addressing: its PCI is no address of ours.
+        &FIRST[..],
+        &[][..],
+    ] {
+        assert_eq!(
+            window.feed(0x758, frame).unwrap(),
+            FeedOutcome::Ignored,
+            "{frame:02X?}"
+        );
+    }
+    window
+        .feed(0x758, &with_address(0x2A, &SUB_REST[1]))
+        .unwrap();
+    assert!(matches!(
+        window
+            .feed(0x758, &with_address(0x2A, &SUB_REST[2]))
+            .unwrap(),
+        FeedOutcome::Complete { .. }
+    ));
+}
+
+#[test]
+fn a_bad_frame_with_the_right_address_is_that_modules_error() {
+    for (frame, error) in [
+        // The address and nothing else.
+        (&[0x2A][..], Error::BadFrameSize),
+        (&[0x2A, 0x00][..], Error::BadLength),
+        // A single frame holds 6 bytes at most behind an address.
+        (&[0x2A, 0x07, 1, 2, 3, 4, 5, 6][..], Error::BadLength),
+        // A first frame of 6 bytes fits a single frame.
+        (&[0x2A, 0x10, 0x06, 1, 2, 3, 4, 5][..], Error::BadLength),
+        (&[0x2A, 0x40, 0x00][..], Error::Unsupported),
+        (&[0x2A; 9][..], Error::BadFrameSize),
+    ] {
+        assert_eq!(
+            behind_750(0x2A).feed(0x758, frame),
+            Err(error),
+            "{frame:02X?}"
+        );
+    }
+}
+
+#[test]
+fn sub_addressed_replies_of_each_edge_length_complete() {
+    // The longest single frame behind an address.
+    assert_eq!(
+        behind_750(0x2A)
+            .feed(0x758, &[0x2A, 0x06, 1, 2, 3, 4, 5, 6])
+            .unwrap(),
+        FeedOutcome::Complete {
+            source: 0x758,
+            payload: vec![1, 2, 3, 4, 5, 6]
+        }
+    );
+    // The shortest multi-frame reply: 5 bytes in the first frame, 2 in the next.
+    let mut window = behind_750(0x2A);
+    token(
+        window
+            .feed(0x758, &[0x2A, 0x10, 0x07, 1, 2, 3, 4, 5])
+            .unwrap(),
+    );
+    assert_eq!(
+        window.feed(0x758, &[0x2A, 0x21, 6, 7]).unwrap(),
+        FeedOutcome::Complete {
+            source: 0x758,
+            payload: (1..=7).collect()
+        }
+    );
+    // The longest: 4095 bytes. A longer one gets no token.
+    let mut window = behind_750(0x2A);
+    token(
+        window
+            .feed(0x758, &[0x2A, 0x1F, 0xFF, 0, 0, 0, 0, 0])
+            .unwrap(),
+    );
+    let mut last = FeedOutcome::Pending;
+    for n in 1..=682_usize {
+        let frame = [0x2A, 0x20 | u8::try_from(n % 16).unwrap(), 0, 0, 0, 0, 0, 0];
+        assert_eq!(last, FeedOutcome::Pending);
+        last = window.feed(0x758, &frame).unwrap();
+    }
+    assert!(
+        matches!(&last, FeedOutcome::Complete { payload, .. } if payload.len() == 4095),
+        "{last:?}"
+    );
+    assert_eq!(
+        behind_750(0x2A).feed(0x758, &[0x2A, 0x10, 0x00, 0x00, 0x00, 0x10, 0x00, 1]),
+        Err(Error::Overflow)
     );
 }
 
@@ -402,6 +565,35 @@ proptest! {
     }
 
     #[test]
+    fn a_sub_addressed_token_starts_with_the_address_and_goes_to_the_request_id(
+        address in prop_oneof![Just(0_u8), 0x08..=0x0F_u8, 0x20..=u8::MAX],
+        frames in proptest::collection::vec(
+            (
+                prop_oneof![Just(0x758_u32), 0x750..0x760_u32],
+                any::<bool>(),
+                proptest::collection::vec(any::<u8>(), 0..10),
+            ),
+            0..40,
+        ),
+    ) {
+        let mut window = behind_750(address);
+        for (source, own, mut bytes) in frames {
+            // Half the frames are made the module's own, or few would be.
+            if own && let Some(first) = bytes.first_mut() {
+                *first = address;
+            }
+            if let Ok(FeedOutcome::SendFlowControl(token)) = window.feed(source, &bytes) {
+                prop_assert_eq!(source, 0x758);
+                prop_assert_eq!(bytes[0], address);
+                prop_assert_eq!(bytes[1] >> 4, 1);
+                prop_assert_eq!(token.destination_id(), 0x750);
+                prop_assert_eq!(token.address(), Some(address));
+                prop_assert_eq!(token.data(), [address, 0x30, 0x00, 0x00]);
+            }
+        }
+    }
+
+    #[test]
     fn a_window_never_panics_on_any_sequence_of_frames(
         frames in proptest::collection::vec(
             (
@@ -411,7 +603,13 @@ proptest! {
             0..40,
         ),
     ) {
-        for mut window in [broadcast(), engine(), gateway(), unknown_reply()] {
+        for mut window in [
+            broadcast(),
+            engine(),
+            gateway(),
+            unknown_reply(),
+            behind_750(0x2A),
+        ] {
             for (source, bytes) in &frames {
                 let _ = window.feed(*source, bytes);
             }
