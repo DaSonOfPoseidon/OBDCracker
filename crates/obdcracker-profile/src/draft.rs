@@ -7,7 +7,8 @@ use std::fmt::{self, Write as _};
 
 use crate::{
     Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryTp20, DtcDef, ExtendedRecord,
-    FieldDecode, GatewayList, Module, Profile, ProfileError, Protocol, RecordField, VinRule,
+    FieldDecode, GatewayList, Module, Profile, ProfileError, Protocol, RecordField, Tp20Module,
+    VinRule,
 };
 
 /// A drafted profile, with what its reader should know about it.
@@ -118,10 +119,20 @@ fn write_profile(out: &mut String, profile: &Profile, comments: &Comments) -> fm
         writeln!(out, "last_request_id = 0x{last_request_id:08X}")?;
         writeln!(out, "reply_offset = 0x{reply_offset:X}")?;
     }
-    if let Some(DiscoveryTp20 { addresses }) = discovery_tp20 {
-        let addresses: Vec<String> = addresses.iter().map(|a| format!("0x{a:02X}")).collect();
+    if let Some(DiscoveryTp20 { modules }) = discovery_tp20 {
         writeln!(out, "\n[discovery_tp20]")?;
-        writeln!(out, "addresses = [{}]", addresses.join(", "))?;
+        writeln!(out, "modules = [")?;
+        for &Tp20Module {
+            number,
+            vag_address,
+        } in modules
+        {
+            writeln!(
+                out,
+                "    {{ number = 0x{number:02X}, vag_address = 0x{vag_address:02X} }},"
+            )?;
+        }
+        writeln!(out, "]")?;
     }
     if let Some(GatewayList {
         module,

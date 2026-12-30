@@ -54,8 +54,8 @@ pub struct Profile {
     pub discovery: Option<Discovery>,
     /// Where to look on 29-bit IDs for modules the profile doesn't list, if anywhere.
     pub discovery_29bit: Option<Discovery29>,
-    /// The VAG addresses to try VW TP2.0 channel setups to, if any. Without it, the profile
-    /// allows no channel setup.
+    /// The modules to try VW TP2.0 channel setups to, if any. Without it, the profile allows no
+    /// channel setup.
     pub discovery_tp20: Option<DiscoveryTp20>,
     /// The VINs this profile fits, if it says ([`Profile::matches_vin`]). Without it, a session
     /// can't check the car's VIN against the profile.
@@ -164,13 +164,46 @@ pub struct GatewayList {
     pub request_ids: Option<u16>,
 }
 
-/// The VAG addresses to try VW TP2.0 channel setups to ([`Profile::tp20_addresses`]): at least
-/// one, none of them 0 (the tester's) or 0xF0 to 0xFF (broadcasts), none twice.
+/// The modules to try VW TP2.0 channel setups to ([`Profile::tp20_modules`]): at least one, with no
+/// number and no VAG address twice.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryTp20 {
-    /// The addresses, in the order to try them.
-    pub addresses: Vec<u8>,
+    /// The modules, in the order to try them.
+    pub modules: Vec<Tp20Module>,
+}
+
+/// A module to try on VW TP2.0, which has numbers of its own: a module's isn't its VAG address.
+///
+/// See [`docs/profiles.md#discovery-ranges`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/profiles.md#discovery-ranges).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tp20Module {
+    /// The TP2.0 number its channel setup goes to: not 0 (the tester's) or 0xF0 to 0xFF
+    /// (broadcasts).
+    pub number: u8,
+    /// Its VAG diagnostic address, which a gateway lists it by.
+    pub vag_address: u8,
+}
+
+impl DiscoveryTp20 {
+    fn validate(&self) -> Result<(), ProfileError> {
+        if self.modules.is_empty() {
+            return Err(ProfileError::EmptyTp20Discovery);
+        }
+        let mut numbers = HashSet::new();
+        let mut vag_addresses = HashSet::new();
+        for module in &self.modules {
+            let number = module.number;
+            if Policy::read_only().approve_tp20_setup(number).is_err() || !numbers.insert(number) {
+                return Err(ProfileError::Tp20Number(number));
+            }
+            if !vag_addresses.insert(module.vag_address) {
+                return Err(ProfileError::DuplicateVagAddress(module.vag_address));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A range of 29-bit request IDs to try for modules a profile doesn't list, each answering on its
@@ -394,7 +427,7 @@ pub enum ProfileError {
     DuplicateId(u32),
     /// Two modules share a name, ignoring case.
     DuplicateName(String),
-    /// Two modules share a VAG address.
+    /// Two modules, or two in the TP2.0 discovery list, share a VAG address.
     DuplicateVagAddress(u8),
     /// A module lists the same DID twice.
     DuplicateDid {
@@ -458,11 +491,11 @@ pub enum ProfileError {
     /// only IDs the first pass can show no module answers on), or goes past 0x7FF, or follows a
     /// discovery range with some of its own reply IDs in it.
     WideDiscoveryRange,
-    /// The TP2.0 discovery list has no address.
+    /// The TP2.0 discovery list has no module.
     EmptyTp20Discovery,
-    /// The TP2.0 discovery list has an address no setup may go to (0, the tester's, or a broadcast
-    /// address from 0xF0), or has this address twice.
-    Tp20Address(u8),
+    /// The TP2.0 discovery list has a number no setup may go to (0, the tester's, or a broadcast
+    /// from 0xF0), or has this number twice.
+    Tp20Number(u8),
     /// The gateway list names no module, or one that isn't plain UDS (KWP2000, TP2.0 or extended
     /// addressing), which a scan can't read the tables from.
     GatewayListModule(String),
@@ -553,10 +586,10 @@ impl fmt::Display for ProfileError {
                 "discovery: the wide range must lie within the discovery range's reply IDs, none of \
                  which may be in the discovery range itself",
             ),
-            Self::EmptyTp20Discovery => f.write_str("TP2.0 discovery: no address is listed"),
-            Self::Tp20Address(address) => write!(
+            Self::EmptyTp20Discovery => f.write_str("TP2.0 discovery: no module is listed"),
+            Self::Tp20Number(number) => write!(
                 f,
-                "TP2.0 discovery: address {address:02X} is the tester's, a broadcast or listed twice"
+                "TP2.0 discovery: number {number:02X} is the tester's, a broadcast or listed twice"
             ),
             Self::GatewayListModule(module) => {
                 write!(f, "gateway list: no plain UDS module is named {module:?}")
@@ -691,7 +724,8 @@ impl Profile {
     }
 
     /// Narrows `policy` to this car's modules ([`Policy::narrowed_to`]) and TP2.0 channel setups
-    /// to [`Profile::tp20_addresses`]. A profile can only narrow the policy, never widen it.
+    /// to the numbers of [`Profile::tp20_modules`]. A profile can only narrow the policy, never
+    /// widen it.
     ///
     /// # Errors
     ///
@@ -711,13 +745,12 @@ impl Profile {
         self.narrow_with(policy, &self.candidates())
     }
 
-    /// The addresses to try TP2.0 channel setups to, in order; none without a TP2.0 discovery
-    /// list.
+    /// The modules to try TP2.0 channel setups to, in order; none without a TP2.0 discovery list.
     #[must_use]
-    pub fn tp20_addresses(&self) -> Vec<u8> {
+    pub fn tp20_modules(&self) -> &[Tp20Module] {
         self.discovery_tp20
             .as_ref()
-            .map_or_else(Vec::new, |discovery| discovery.addresses.clone())
+            .map_or(&[], |discovery| &discovery.modules)
     }
 
     /// Each request ID in the discovery range with its reply ID, in order; none without one.
@@ -846,9 +879,8 @@ impl Profile {
     ) -> Result<Policy, NarrowingError> {
         let mut modules = self.module_ids();
         modules.extend_from_slice(extra);
-        Ok(policy
-            .narrowed_to(&modules)?
-            .narrowed_to_tp20(&self.tp20_addresses()))
+        let tp20: Vec<u8> = self.tp20_modules().iter().map(|m| m.number).collect();
+        Ok(policy.narrowed_to(&modules)?.narrowed_to_tp20(&tp20))
     }
 
     fn module_ids(&self) -> Vec<ModuleIds> {
@@ -946,16 +978,7 @@ impl Profile {
                 .map_err(ProfileError::Discovery)?;
         }
         if let Some(discovery) = &self.discovery_tp20 {
-            if discovery.addresses.is_empty() {
-                return Err(ProfileError::EmptyTp20Discovery);
-            }
-            let mut seen = HashSet::new();
-            for &address in &discovery.addresses {
-                if Policy::read_only().approve_tp20_setup(address).is_err() || !seen.insert(address)
-                {
-                    return Err(ProfileError::Tp20Address(address));
-                }
-            }
+            discovery.validate()?;
         }
         if let Some(list) = &self.gateway_list {
             self.validate_gateway_list(list)?;

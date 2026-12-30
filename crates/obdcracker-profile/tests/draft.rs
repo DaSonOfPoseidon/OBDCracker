@@ -3,7 +3,8 @@
 use obdcracker_profile::draft::Draft;
 use obdcracker_profile::{
     Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryTp20, DtcDef, ExtendedRecord,
-    FieldDecode, GatewayList, Module, Profile, ProfileError, Protocol, RecordField, VinRule,
+    FieldDecode, GatewayList, Module, Profile, ProfileError, Protocol, RecordField, Tp20Module,
+    VinRule,
 };
 use proptest::prelude::*;
 
@@ -93,7 +94,16 @@ fn every_field_survives_the_round_trip() {
         reply_offset: 0x2_0000,
     });
     full.discovery_tp20 = Some(DiscoveryTp20 {
-        addresses: vec![0x01, 0x52],
+        modules: vec![
+            Tp20Module {
+                number: 0x01,
+                vag_address: 0x00,
+            },
+            Tp20Module {
+                number: 0x52,
+                vag_address: 0x56,
+            },
+        ],
     });
     full.vin = Some(VinRule {
         wmi: vec!["WAU".to_owned(), "1G1".to_owned()],

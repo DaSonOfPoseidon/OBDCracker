@@ -2338,7 +2338,7 @@ mod requests {
         }
     }
 
-    // The A7's passenger door module on session 9: it refuses `1A 9B` with `7F 1A 11` in one
+    // The A7's radio on session 9: it refuses `1A 9B` with `7F 1A 11` in one
     // frame (`300 10 00 03 7F 1A 11`), due 5 ms after the adapter starts monitoring. The module
     // sends a frame again until someone acknowledges it (#301).
     fn refusing_stn() -> FakeElm {

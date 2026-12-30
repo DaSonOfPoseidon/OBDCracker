@@ -22,7 +22,9 @@ use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEn
 use obdcracker_core::obd;
 use obdcracker_core::response::{self, Error as ReplyError, Nrc};
 use obdcracker_core::uds::{self, DiagnosticSession, UdsDtc};
-use obdcracker_profile::{Decode, DidSession, FieldValue, Profile, ProfileError, Protocol};
+use obdcracker_profile::{
+    Decode, DidSession, FieldValue, Profile, ProfileError, Protocol, Tp20Module,
+};
 use obdcracker_safety::{ModuleIds, Policy, SupplyVoltage, VoltageCheck, VoltageThresholds};
 use obdcracker_sim::SimBus;
 use obdcracker_transport::discover::{self, DiscoverOptions};
@@ -266,9 +268,9 @@ enum Command {
         /// 29-bit CAN for them and back
         #[arg(long)]
         discover_29bit: bool,
-        /// After the scan, look for VW TP2.0 modules: send a channel setup to each address in the
-        /// profile's TP2.0 list (on the A7, the modules silent on ISO-TP and others the gateway
-        /// lists), show the channel each one gives, and close it again (A8). Then read each
+        /// After the scan, look for VW TP2.0 modules: send a channel setup to each module in the
+        /// profile's TP2.0 list (on the A7, those silent on ISO-TP), by its TP2.0 number, show
+        /// the channel each one gives, and close it again (A8). Then read each
         /// module's identification (KWP2000 1A 9B, after VAG's session request 10 89) on a
         /// channel of its own, closed the same way. A module that answers 1A 9B with "service
         /// not supported" is asked on that channel for its part number (22 F1 87) and ODX name
@@ -2138,9 +2140,9 @@ fn run_scan<T: Transport>(
             return ExitCode::from(2);
         }
     };
-    let tp20_addresses = if passes.discover_tp20 {
-        match tp20_addresses(cli) {
-            Ok(addresses) => Some(addresses),
+    let tp20_modules = if passes.discover_tp20 {
+        match tp20_modules(cli) {
+            Ok(modules) => Some(modules),
             Err(e) => {
                 eprintln!("{e}");
                 return ExitCode::from(2);
@@ -2200,11 +2202,11 @@ fn run_scan<T: Transport>(
     };
     // A module that's silent on ISO-TP may still answer on TP2.0.
     let mut tp20_tries = Vec::new();
-    if let Some(addresses) = tp20_addresses {
-        match discover_tp20_modules(transport, &policy, &addresses, timing, cli) {
+    if let Some(modules) = tp20_modules {
+        match discover_tp20_modules(transport, &policy, modules, timing, cli) {
             Ok(found) => {
                 answered |= !found.is_empty();
-                tp20_tries = tp20_outcomes(&addresses, &found);
+                tp20_tries = tp20_outcomes(modules, &found);
             }
             Err(code) => return code,
         }
@@ -2212,11 +2214,11 @@ fn run_scan<T: Transport>(
             println!("{TP20_DRY_RUN_NOTE}");
         }
     } else if let Some(profile) = profile_of(cli) {
-        // Without --discover-tp20 the profile's TP2.0 addresses are modules this scan left alone.
+        // Without --discover-tp20 the profile's TP2.0 modules are ones this scan left alone.
         tp20_tries = profile
-            .tp20_addresses()
-            .into_iter()
-            .map(|address| (address, Tried::NotTried))
+            .tp20_modules()
+            .iter()
+            .map(|module| (module.vag_address, Tried::NotTried))
             .collect();
     }
     if let (Some(profile), Some(scanned)) = (profile_of(cli), &scanned) {
@@ -2318,17 +2320,18 @@ fn print_scan_dry_run(cli: &Cli, reads: ScanReads) {
     }
 }
 
-// What a TP2.0 pass did at each address it tried.
-fn tp20_outcomes(tried: &[u8], answered: &[u8]) -> Vec<(u8, Tried)> {
+// What a TP2.0 pass did with each module it tried, by VAG address, as the gateway lists them.
+// `answered` holds TP2.0 numbers.
+fn tp20_outcomes(tried: &[Tp20Module], answered: &[u8]) -> Vec<(u8, Tried)> {
     tried
         .iter()
-        .map(|&address| {
-            let outcome = if answered.contains(&address) {
+        .map(|module| {
+            let outcome = if answered.contains(&module.number) {
                 Tried::Answered
             } else {
                 Tried::Silent
             };
-            (address, outcome)
+            (module.vag_address, outcome)
         })
         .collect()
 }
@@ -2357,7 +2360,7 @@ fn profile_of(cli: &Cli) -> Option<&Profile> {
 
 // Reads the gateway's list of installed modules, if the profile has one and the gateway answered
 // the scan, and compares it with what answered. Any failure is a warning: the scan's result
-// stands. `tp20_tries` is what the TP2.0 pass found at each address it tried.
+// stands. `tp20_tries` is what the TP2.0 pass did with each module it tried, by VAG address.
 fn show_gateway_list<T: Transport>(
     cli: &Cli,
     profile: &Profile,
@@ -2401,7 +2404,7 @@ fn show_gateway_list<T: Transport>(
     if let Err(e) = &read.request_ids {
         eprintln!("warning: the gateway's request ID table wasn't read ({e})");
     }
-    // What the scan did with each profile module, then what the TP2.0 pass did at each address.
+    // What the scan did with each profile module, then what the TP2.0 pass did with its own.
     let mut tries: Vec<(u8, Tried)> = profile
         .modules
         .iter()
@@ -2472,19 +2475,19 @@ fn gateway_list_lines(compared: &[Compared]) -> Vec<String> {
     lines
 }
 
-fn tp20_addresses(cli: &Cli) -> Result<Vec<u8>, String> {
+fn tp20_modules(cli: &Cli) -> Result<&[Tp20Module], String> {
     let Some(ChosenProfile { name, profile }) = profile_or_sim(cli) else {
         return Err(
-            "--discover-tp20 needs a profile with TP2.0 addresses (--profile or --sim)".to_owned(),
+            "--discover-tp20 needs a profile with TP2.0 modules (--profile or --sim)".to_owned(),
         );
     };
-    let addresses = profile.tp20_addresses();
-    if addresses.is_empty() {
+    let modules = profile.tp20_modules();
+    if modules.is_empty() {
         return Err(format!(
-            "--discover-tp20 needs a profile with TP2.0 addresses, and {name} has none"
+            "--discover-tp20 needs a profile with TP2.0 modules, and {name} has none"
         ));
     }
-    Ok(addresses)
+    Ok(modules)
 }
 
 // What a dry-run TP2.0 pass says a live one also sends.
@@ -2493,17 +2496,18 @@ const TP20_DRY_RUN_NOTE: &str = "a live TP2.0 pass also sends, on each channel a
     (VAG's session) and 1A 9B in one data frame each, an ACK of each that asks, and A8; a module \
     that refuses 1A 9B as not supported is also asked 22 F1 87 and 22 F1 9E, the same way";
 
-// Sends a TP2.0 channel setup to each address and closes each channel a module gives, printing
-// what each module that answered did. Returns the addresses that did.
+// Sends a TP2.0 channel setup to each module and closes each channel one gives, printing what each
+// module that answered did. Returns the TP2.0 numbers of those that did.
 fn discover_tp20_modules<T: Transport>(
     transport: &mut T,
     policy: &Policy,
-    addresses: &[u8],
+    modules: &[Tp20Module],
     timing: Timing,
     cli: &Cli,
 ) -> Result<Vec<u8>, ExitCode> {
     let (dry_run, json) = (cli.dry_run, cli.json);
-    let found = tp20::probe(transport, policy, addresses, timing).map_err(|e| {
+    let numbers: Vec<u8> = modules.iter().map(|module| module.number).collect();
+    let found = tp20::probe(transport, policy, &numbers, timing).map_err(|e| {
         eprintln!("{e}");
         ExitCode::FAILURE
     })?;
@@ -2535,7 +2539,7 @@ fn discover_tp20_modules<T: Transport>(
             json,
             "TP2.0 discovery: {} of {} addresses answered",
             found.len(),
-            addresses.len()
+            numbers.len()
         );
     }
     if !dry_run {
@@ -3554,19 +3558,19 @@ mod tests {
     fn a7_with_tp20() -> SimBus {
         let mut bus = SimBus::builtin("a7").unwrap();
         bus.add_tp20(
-            0x5F,
+            0x52,
             Channel {
                 send_id: 0x740,
                 receive_id: 0x300,
             },
         )
         .unwrap();
-        bus.add_tp20_answer(0x5F, &[0x1A, 0x9B], b"\x5A\x9B4G0907401")
+        bus.add_tp20_answer(0x52, &[0x1A, 0x9B], b"\x5A\x9B4G0907401")
             .unwrap();
         // Session 9: it refuses `1A 9B` until the tester has sent `10 89`.
-        bus.add_tp20_answer(0x5F, &[0x10, 0x89], &[0x50, 0x89])
+        bus.add_tp20_answer(0x52, &[0x10, 0x89], &[0x50, 0x89])
             .unwrap();
-        bus.require_tp20_session(0x5F).unwrap();
+        bus.require_tp20_session(0x52).unwrap();
         bus
     }
 
@@ -3634,7 +3638,7 @@ mod tests {
         let policy = obdcracker_safety::Policy::read_only();
         let mut bus = a7_with_tp20();
         assert_eq!(
-            tp20_identification(&mut bus, &policy, 0x5F, Timing::default())
+            tp20_identification(&mut bus, &policy, 0x52, Timing::default())
                 .unwrap()
                 .shown,
             "[5A 9B 34 47 30 39 30 37 34 30 31] \"4G0907401\" (session 89)"
