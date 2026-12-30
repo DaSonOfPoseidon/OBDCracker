@@ -385,7 +385,8 @@ A kind added later raises the schema version, like any new variant.
 ```
 
 `extended_data` is `null` when it wasn't asked: the snapshot read went unanswered (`out_of_step` is then true) or found
-the module busy. `records` is each record's number and data as the module sent them.
+the module busy. `records` is each record's number and data as the module sent them: the document doesn't carry the
+fields the text output [splits extended data](usage.md#split-extended-data) into.
 
 ### `adapter`
 

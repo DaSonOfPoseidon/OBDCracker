@@ -2,8 +2,8 @@
 
 use obdcracker_profile::draft::Draft;
 use obdcracker_profile::{
-    Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryTp20, DtcDef, GatewayList, Module,
-    Profile, ProfileError, Protocol, VinRule,
+    Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryTp20, DtcDef, ExtendedRecord,
+    FieldDecode, GatewayList, Module, Profile, ProfileError, Protocol, RecordField, VinRule,
 };
 use proptest::prelude::*;
 
@@ -26,6 +26,7 @@ fn profile(name: &str, modules: Vec<Module>) -> Profile {
         discovery_tp20: None,
         vin: None,
         gateway_list: None,
+        extended_data: Vec::new(),
     }
 }
 
@@ -104,6 +105,24 @@ fn every_field_survives_the_round_trip() {
         addresses: 0x2A2A,
         request_ids: Some(0x2A2C),
     });
+    let field = |name: &str, length, decode| RecordField {
+        name: name.to_owned(),
+        length,
+        decode,
+    };
+    full.extended_data = vec![
+        ExtendedRecord {
+            number: 0x00,
+            fields: vec![field("a \"quoted\" \\ name", 4, FieldDecode::Number)],
+        },
+        ExtendedRecord {
+            number: 0xFD,
+            fields: vec![
+                field("raw", 255, FieldDecode::Hex),
+                field("date", 4, FieldDecode::VagTime),
+            ],
+        },
+    ];
     assert_eq!(read_back(&draft_of(full.clone())), full);
 }
 

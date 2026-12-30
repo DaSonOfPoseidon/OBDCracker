@@ -1028,8 +1028,8 @@ fn dry_run_scan_names_the_module_reads_and_the_dtc_detail_ones() {
 
 #[test]
 fn sim_scan_dtc_detail_prints_what_was_read_under_each_dtc() {
-    // The sim's night vision module lists one DTC (#54) and supports only the by-status-mask
-    // report, so both detail reads are refused as not supported.
+    // The sim's night vision module lists one DTC (#54) and, as the car's did (#349), refuses the
+    // snapshot read and answers the other.
     let log = temp_log("scan-dtc-detail");
     let out = obdcracker(&[
         "--sim",
@@ -1051,12 +1051,17 @@ fn sim_scan_dtc_detail_prints_what_was_read_under_each_dtc() {
         .iter()
         .position(|l| *l == "791 night vision DTC 001017 failed, confirmed (status 09)")
         .unwrap_or_else(|| panic!("{stdout}"));
-    let refused = "(service 0x19 refused: subfunction not supported (0x12))";
     assert_eq!(
-        lines[dtc + 1..dtc + 3],
+        lines[dtc + 1..dtc + 6],
         [
-            format!("791 night vision DTC 001017 snapshots {refused}"),
-            format!("791 night vision DTC 001017 extended data {refused}"),
+            "791 night vision DTC 001017 snapshots (service 0x19 refused: subfunction not supported \
+             (0x12))",
+            "791 night vision DTC 001017 extended data: [01 06 FE 02 3B 02 3C 84 00 00 68 98 0A 26 \
+             77 76 76 1B 79 75 7B 17] (status 09, failed, confirmed)",
+            "791 night vision DTC 001017 extended data 01: priority 6, fault frequency 254",
+            "791 night vision DTC 001017 extended data 02: reset counter 59, mileage (km) 146564, \
+             unknown [00 00], date 2026-02-12 00:40:38",
+            "791 night vision DTC 001017 extended data not split: [77 76 76 1B 79 75 7B 17]",
         ]
     );
     // Each listed DTC is asked for with both reads in turn, to the module that listed it (night
@@ -3153,13 +3158,15 @@ mod json {
             }]})
         );
         let refused = json!({"error": {"Reply": {"Negative": {"sid": "19", "nrc": "12"}}}});
+        // The bytes as sent: only the text output splits them.
+        let records = "01 06 FE 02 3B 02 3C 84 00 00 68 98 0A 26 77 76 76 1B 79 75 7B 17";
         assert_eq!(
             night_vision["dtc_details"],
             json!([{
                 "dtc": "001017",
                 "detail": {
                     "snapshots": refused,
-                    "extended_data": refused,
+                    "extended_data": {"value": {"status": "09", "records": records}},
                     "out_of_step": false,
                 },
             }])

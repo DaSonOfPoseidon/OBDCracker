@@ -16,12 +16,14 @@
 #   engine idling, but not in #49, which its values come from.
 # - The airbag answered 19 01 AF with 59 01 00 00, too short to decode, after one response-pending
 #   (`[[ecu.raw]]`).
-# - The night vision module refused F190 with NRC 0x22 (conditions not correct), not 0x31.
+# - The night vision module refused F190 with NRC 0x22 (conditions not correct), not 0x31. Asked for
+#   its DTC's snapshots and extended data (car session 13, #349), it refused the first and answered
+#   the second (`[[ecu.raw]]`).
 #
 # Differences from the car, because the sim can't express them yet:
 # - The engine also lists mode 09 PID 0B in its PID 00 bitmap; the sim builds that bitmap from the
 #   PIDs it has, so 0B is missing.
-# - Whether a module answers ReadDTCInformation 0x0A (supported DTCs) or 0x04/0x06 (a DTC's
+# - Whether another module answers ReadDTCInformation 0x0A (supported DTCs) or 0x04/0x06 (a DTC's
 #   snapshots and extended data) is untested; only 0x02 is listed, plus 0x01 for the one module
 #   that answered it (the sensor cluster). The others refused 0x01 (NRC 0x12).
 # - The head-up display answers `10 03` with P2* 2000 ms (`50 03 00 32 00 C8`, #86); the sim
@@ -1136,6 +1138,11 @@ status_availability = 0x19
 dtc = [
   { code = 0x001017, status = 0x09 },
 ]
+
+# The sim holds no extended data records (#349).
+[[ecu.raw]]
+request = "19 06 00 10 17 FF"
+reply = "59 06 00 10 17 09 01 06 FE 02 3B 02 3C 84 00 00 68 98 0A 26 77 76 76 1B 79 75 7B 17"
 
 [[ecu.did]]
 id = 0xF190

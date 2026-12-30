@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
 use crate::{
-    Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryTp20, DtcDef, GatewayList, Module,
-    Profile, ProfileError, Protocol, VinRule,
+    Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryTp20, DtcDef, ExtendedRecord,
+    FieldDecode, GatewayList, Module, Profile, ProfileError, Protocol, RecordField, VinRule,
 };
 
 /// A drafted profile, with what its reader should know about it.
@@ -82,6 +82,7 @@ fn write_profile(out: &mut String, profile: &Profile, comments: &Comments) -> fm
         discovery_tp20,
         vin,
         gateway_list,
+        extended_data,
     } = profile;
     writeln!(out, "name = {}", quoted(name))?;
     writeln!(out, "bitrate = {bitrate}")?;
@@ -134,6 +135,29 @@ fn write_profile(out: &mut String, profile: &Profile, comments: &Comments) -> fm
         if let Some(did) = request_ids {
             writeln!(out, "request_ids = 0x{did:04X}")?;
         }
+    }
+    for ExtendedRecord { number, fields } in extended_data {
+        writeln!(out, "\n[[extended_data]]")?;
+        writeln!(out, "record = 0x{number:02X}")?;
+        writeln!(out, "fields = [")?;
+        for RecordField {
+            name,
+            length,
+            decode,
+        } in fields
+        {
+            let decode = match decode {
+                FieldDecode::Number => "number",
+                FieldDecode::Hex => "hex",
+                FieldDecode::VagTime => "vag_time",
+            };
+            writeln!(
+                out,
+                "  {{ name = {}, length = {length}, decode = \"{decode}\" }},",
+                quoted(name)
+            )?;
+        }
+        writeln!(out, "]")?;
     }
     Ok(())
 }
