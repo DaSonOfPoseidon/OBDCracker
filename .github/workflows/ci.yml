@@ -88,32 +88,11 @@ jobs:
             echo "code=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # The release build on each OS, made by the install scripts from this commit (--source), so it
+  # compiles once. The runners already have a linker and rustup, so this covers the skip paths, PATH
+  # handling, build and check, not the installs from scratch. Windows uses Windows PowerShell 5.1,
+  # what a fresh laptop has.
   build:
-    needs: changes
-    if: ${{ !cancelled() }}
-    timeout-minutes: 15
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ needs.changes.result == 'success' && needs.changes.outputs.code != 'true' && 'ubuntu-latest' || matrix.os }}
-    env:
-      SKIP_LEG: ${{ needs.changes.result == 'success' && needs.changes.outputs.code != 'true' }}
-    steps:
-      - if: env.SKIP_LEG == 'true'
-        run: echo "skipped, no build input changed"
-      - if: env.SKIP_LEG != 'true'
-        uses: actions/checkout@v5
-      - if: env.SKIP_LEG != 'true'
-        run: rustup show
-      - if: env.SKIP_LEG != 'true'
-        uses: Swatinem/rust-cache@v2
-      - if: env.SKIP_LEG != 'true'
-        run: cargo build --release -p obdcracker-cli
-
-  # The install scripts, building this commit (--source) on each OS. The runners already have a
-  # linker and rustup, so this covers the skip paths, PATH handling, build and check, not the
-  # installs from scratch. Windows uses Windows PowerShell 5.1, what a fresh laptop has.
-  install:
     needs: changes
     if: ${{ !cancelled() }}
     timeout-minutes: 15
