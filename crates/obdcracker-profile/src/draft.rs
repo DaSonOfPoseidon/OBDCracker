@@ -1,0 +1,198 @@
+//! A profile drafted from what was observed, to be reviewed before use: see
+//! [`docs/profiles.md#drafting-a-profile`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/profiles.md#drafting-a-profile).
+
+use std::fmt::{self, Write as _};
+
+use crate::{
+    Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryTp20, DtcDef, GatewayList, Module,
+    Profile, ProfileError, Protocol, VinRule,
+};
+
+/// A drafted profile, with what its reader should know about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    /// The profile.
+    pub profile: Profile,
+    /// Comments written above the profile, such as what to check before using it.
+    pub header: Vec<String>,
+    /// What was left out of the profile, and why.
+    pub notes: Vec<String>,
+}
+
+impl Draft {
+    /// The draft as a profile file, with its header as comments (the notes aren't in it) and CAN
+    /// IDs and DIDs in hex.
+    ///
+    /// # Errors
+    ///
+    /// The profile isn't one [`Profile::from_toml`] accepts, or the file would be over
+    /// [`Profile::MAX_FILE_BYTES`], which [`Profile::from_file`] doesn't read.
+    pub fn to_toml(&self) -> Result<String, ProfileError> {
+        self.profile.validate()?;
+        let mut out = String::new();
+        // A comment ends at the end of its line, and TOML allows no control character in one.
+        for line in self.header.iter().flat_map(|entry| entry.split('\n')) {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            out.push_str("# ");
+            out.extend(line.chars().map(|c| if c.is_control() { '?' } else { c }));
+            out.push('\n');
+        }
+        write_profile(&mut out, &self.profile)
+            .map_err(|e| ProfileError::Toml(format!("can't write the profile: {e}")))?;
+        if out.len() as u64 > Profile::MAX_FILE_BYTES {
+            return Err(ProfileError::Toml(
+                "the profile would be over 4 MiB, which can't be loaded".to_owned(),
+            ));
+        }
+        if Profile::from_toml(&out)? != self.profile {
+            return Err(ProfileError::Toml(
+                "the written profile doesn't read back as it was".to_owned(),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+// A TOML string, escaped by the parser's own writer.
+fn quoted(text: &str) -> toml::Value {
+    toml::Value::String(text.to_owned())
+}
+
+// Every struct is taken apart, so a new field can't be left out of the file unnoticed.
+fn write_profile(out: &mut String, profile: &Profile) -> fmt::Result {
+    let Profile {
+        name,
+        bitrate,
+        modules,
+        discovery,
+        discovery_29bit,
+        discovery_tp20,
+        vin,
+        gateway_list,
+    } = profile;
+    writeln!(out, "name = {}", quoted(name))?;
+    writeln!(out, "bitrate = {bitrate}")?;
+    if let Some(vin) = vin {
+        write_vin(out, vin)?;
+    }
+    for module in modules {
+        write_module(out, module)?;
+    }
+    if let Some(&Discovery {
+        first_request_id,
+        last_request_id,
+        reply_offset,
+        wide_last_request_id,
+    }) = discovery.as_ref()
+    {
+        writeln!(out, "\n[discovery]")?;
+        writeln!(out, "first_request_id = 0x{first_request_id:03X}")?;
+        writeln!(out, "last_request_id = 0x{last_request_id:03X}")?;
+        writeln!(out, "reply_offset = 0x{reply_offset:X}")?;
+        if let Some(last) = wide_last_request_id {
+            writeln!(out, "wide_last_request_id = 0x{last:03X}")?;
+        }
+    }
+    if let Some(&Discovery29 {
+        first_request_id,
+        last_request_id,
+        reply_offset,
+    }) = discovery_29bit.as_ref()
+    {
+        writeln!(out, "\n[discovery_29bit]")?;
+        writeln!(out, "first_request_id = 0x{first_request_id:08X}")?;
+        writeln!(out, "last_request_id = 0x{last_request_id:08X}")?;
+        writeln!(out, "reply_offset = 0x{reply_offset:X}")?;
+    }
+    if let Some(DiscoveryTp20 { addresses }) = discovery_tp20 {
+        let addresses: Vec<String> = addresses.iter().map(|a| format!("0x{a:02X}")).collect();
+        writeln!(out, "\n[discovery_tp20]")?;
+        writeln!(out, "addresses = [{}]", addresses.join(", "))?;
+    }
+    if let Some(GatewayList {
+        module,
+        addresses,
+        request_ids,
+    }) = gateway_list
+    {
+        writeln!(out, "\n[gateway_list]")?;
+        writeln!(out, "module = {}", quoted(module))?;
+        writeln!(out, "addresses = 0x{addresses:04X}")?;
+        if let Some(did) = request_ids {
+            writeln!(out, "request_ids = 0x{did:04X}")?;
+        }
+    }
+    Ok(())
+}
+
+fn write_vin(out: &mut String, vin: &VinRule) -> fmt::Result {
+    let VinRule { wmi, vds, years } = vin;
+    let wmi: Vec<String> = wmi.iter().map(|code| quoted(code).to_string()).collect();
+    writeln!(out, "\n[vin]")?;
+    writeln!(out, "wmi = [{}]", wmi.join(", "))?;
+    if let Some(vds) = vds {
+        writeln!(out, "vds = {}", quoted(vds))?;
+    }
+    if let Some([first, last]) = years {
+        writeln!(out, "years = [{first}, {last}]")?;
+    }
+    Ok(())
+}
+
+fn write_module(out: &mut String, module: &Module) -> fmt::Result {
+    let Module {
+        name,
+        vag_address,
+        request_id,
+        response_id,
+        protocol,
+        extended_address,
+        dids,
+        dtcs,
+    } = module;
+    writeln!(out, "\n[[module]]")?;
+    writeln!(out, "name = {}", quoted(name))?;
+    if let Some(address) = vag_address {
+        writeln!(out, "vag_address = 0x{address:02X}")?;
+    }
+    writeln!(out, "request_id = 0x{request_id:03X}")?;
+    writeln!(out, "response_id = 0x{response_id:03X}")?;
+    let protocol = match protocol {
+        Protocol::Uds => "uds",
+        Protocol::Kwp2000 => "kwp2000",
+        Protocol::Tp20 => "tp20",
+    };
+    writeln!(out, "protocol = {}", quoted(protocol))?;
+    if let Some(address) = extended_address {
+        writeln!(out, "extended_address = 0x{address:02X}")?;
+    }
+    for did in dids {
+        let DidDef {
+            id,
+            name,
+            decode,
+            length,
+            session,
+        } = did;
+        writeln!(out, "\n[[module.did]]")?;
+        writeln!(out, "id = 0x{id:04X}")?;
+        writeln!(out, "name = {}", quoted(name))?;
+        let decode = match decode {
+            Decode::Text => "text",
+            Decode::Hex => "hex",
+        };
+        writeln!(out, "decode = {}", quoted(decode))?;
+        if let Some(length) = length {
+            writeln!(out, "length = {length}")?;
+        }
+        if *session == DidSession::Extended {
+            writeln!(out, "session = {}", quoted("extended"))?;
+        }
+    }
+    for DtcDef { code, text } in dtcs {
+        writeln!(out, "\n[[module.dtc]]")?;
+        writeln!(out, "code = {}", quoted(&code.to_string()))?;
+        writeln!(out, "text = {}", quoted(text))?;
+    }
+    Ok(())
+}
