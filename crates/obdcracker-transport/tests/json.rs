@@ -639,6 +639,32 @@ fn a_response_keeps_what_equality_compares_and_drops_the_bus_time() {
 }
 
 #[test]
+fn a_response_from_an_extended_address_keeps_it() {
+    for (address, text) in [(0x00, "00"), (0x2A, "2A"), (0xFF, "FF")] {
+        let reply = Response::new(0x758, vec![0x62, 0xF1]).with_address(Some(address));
+        round_trip(
+            &reply,
+            Some(json!({"source": "758", "payload": "62 F1", "address": text})),
+        );
+    }
+    for bad in [
+        json!("2a"),
+        json!("A"),
+        json!("+A"),
+        json!("02A"),
+        json!(""),
+        json!(42),
+        json!(null),
+    ] {
+        let document = json!({"source": "758", "payload": "62 F1", "address": bad});
+        assert!(
+            serde_json::from_value::<Response>(document).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn unknown_fields_are_ignored_and_known_ones_are_required() {
     let scan: Scan =
         serde_json::from_value(json!({"ecus": [], "modules": [], "added later": {"x": 1}}))
