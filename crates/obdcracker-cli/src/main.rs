@@ -5,6 +5,7 @@ mod json;
 mod live_cmd;
 mod monitor_cmd;
 mod obd_modes;
+mod profile_cmd;
 mod update;
 mod vin_cmd;
 
@@ -408,6 +409,46 @@ enum Command {
         #[arg(value_name = "NEW")]
         new: PathBuf,
     },
+    /// Work with vehicle profile files
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ProfileCommand {
+    /// Draft a profile from an audit log and print it as TOML, to review before using it: the
+    /// modules that answered a UDS read, the DIDs they gave, and the VIN's manufacturer code. No
+    /// other value from the car goes in it. What was left out is said on stderr. Uses no adapter or
+    /// audit log
+    Draft {
+        /// The audit log of a session on the car, such as a scan's
+        #[arg(value_name = "LOG")]
+        log: PathBuf,
+        /// The profile's name
+        #[arg(long, default_value = "draft")]
+        name: String,
+        /// The diagnostic bus's bitrate, 250000 or 500000, needed unless the log is of an
+        /// ELM327/STN session
+        #[arg(long, value_name = "BIT/S", value_parser = parse_bitrate)]
+        bus_bitrate: Option<u32>,
+    },
+    /// Draft a profile from an `OBDb` signalset (`signalsets/v3/default.json` of a model's repo,
+    /// CC BY-SA 4.0) and print it as TOML, to review before using it: the modules the model year's
+    /// commands go to, and their DIDs. What was left out is said on stderr. Uses no adapter or
+    /// audit log
+    ImportObdb {
+        /// The signalset you downloaded
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+        /// The car's model year
+        #[arg(long)]
+        year: u16,
+        /// The diagnostic bus's bitrate, 250000 or 500000: the file gives none
+        #[arg(long, value_name = "BIT/S", value_parser = parse_bitrate)]
+        bus_bitrate: u32,
+    },
 }
 
 // What this binary was built from: the version, and the commit the installer was told (`unknown`
@@ -439,8 +480,8 @@ fn update_version(text: &str) -> Result<update::Version, String> {
         .ok_or_else(|| format!("'{text}' isn't a release version such as 0.2.0 or v0.2.0"))
 }
 
-// The first flag that picks an adapter, a car's profile or the audit log, none of which `update`
-// or `diff` uses. `--audit-log` has a default, so only one the user typed counts.
+// The first flag that picks an adapter, a car's profile or the audit log, none of which `update`,
+// `diff` or a `profile` command uses. `--audit-log` has a default, so only one the user typed counts.
 fn flag_adapter_free_ignores(cli: &Cli, audit_log_given: bool) -> Option<&'static str> {
     [
         (cli.serial.is_some(), "--serial"),
@@ -535,6 +576,10 @@ fn main() -> ExitCode {
     if let Command::Diff { old, new } = &cli.command {
         let audit_log_given = matches.value_source("audit_log") == Some(ValueSource::CommandLine);
         return diff::run(&cli, audit_log_given, old, new);
+    }
+    if let Command::Profile { command } = &cli.command {
+        let audit_log_given = matches.value_source("audit_log") == Some(ValueSource::CommandLine);
+        return profile_cmd::run(&cli, audit_log_given, command);
     }
     if let Command::Monitor { .. } = cli.command
         && let Some(code) = monitor_cmd::before_opening(&cli)
@@ -1084,7 +1129,8 @@ fn run<T: Transport>(cli: &Cli, transport: T, link: &str, timing: Timing, elm: b
         | Command::Live { .. }
         | Command::Monitor { .. }
         | Command::Update { .. }
-        | Command::Diff { .. } => unreachable!(),
+        | Command::Diff { .. }
+        | Command::Profile { .. } => unreachable!(),
     }
 }
 

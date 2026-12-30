@@ -19,8 +19,8 @@ obdcracker --json fingerprint > fingerprint.json
 - **A fatal error prints no document.** An error before there is a result (a bad argument, an adapter that can't be
   opened or fails, nothing to read, `vin` with no ECU answering) prints its text on stderr, exits non-zero and writes
   nothing to stdout.
-- **Not with `--dry-run` or `update`.** A dry run prints the frames it would send, and `update` prints text only. Both are
-  refused with status 2.
+- **Not with `--dry-run`, `update` or a `profile` command.** A dry run prints the frames it would send, `update` prints
+  text only and `profile draft` and `profile import-obdb` print a profile. All are refused with status 2.
 
 ## The envelope
 

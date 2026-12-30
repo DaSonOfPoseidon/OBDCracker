@@ -7,8 +7,12 @@ use std::time::{Duration, Instant, SystemTime};
 use obdcracker_safety::{Approved, ApprovedFlowControl, SupplyVoltage};
 
 mod audit;
+#[cfg(feature = "serde")]
+pub mod audit_log;
 pub mod diff;
 pub mod discover;
+#[cfg(feature = "serde")]
+pub mod draft;
 mod dry_run;
 pub mod dtc;
 pub mod elm;

@@ -17,6 +17,9 @@
 //! assert_eq!((engine.request_id, engine.response_id), (0x7E0, 0x7E8));
 //! ```
 
+pub mod draft;
+pub mod obdb;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
