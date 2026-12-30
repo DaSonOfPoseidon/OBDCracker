@@ -8,8 +8,9 @@ which of them may be copied, see [third-party.md](third-party.md#reference-only)
 
 | Profile | Expected setup (confirmed by a read-only module scan before use) |
 |---|---|
-| 2014 Audi A7 3.0 TDI (C7) | CAN 500k behind the J533 gateway; UDS on ISO-TP with 11-bit IDs: all 24 modules found so far answer UDS (#54), engine 0x7E0/0x7E8, head-up display 0x71B/0x785. A TP2.0/KWP2000-only module wouldn't show up in discovery, which only sends UDS. A 29-bit discovery range covers VAG's 0x17FC00xx IDs, untried on this car. A TP2.0 list names the 13 modules silent on ISO-TP (#92); in session 6 one of them, the passenger door (52), opened a channel (#124). It also has the 16 other addresses the gateway's `2A29` table marks like 52, some possibly modules that answer on ISO-TP (#169) |
+| 2014 Audi A7 3.0 TDI (C7) | CAN 500k behind the J533 gateway; UDS on ISO-TP with 11-bit IDs: all 24 modules found so far answer UDS (#54), engine 0x7E0/0x7E8, head-up display 0x71B/0x785. A TP2.0/KWP2000-only module wouldn't show up in discovery, which only sends UDS. A 29-bit discovery range covers VAG's 0x17FC00xx IDs, untried on this car. A TP2.0 list names the 13 modules silent on ISO-TP (#92); in session 6 one of them, the passenger door (52), opened a channel (#124). It also has the 16 other addresses the gateway's `2A29` table marks like 52, some possibly modules that answer on ISO-TP (#169). The project no longer has this car, so the profile is community-maintained: changes rest on the recorded sessions and contributors' cars |
 | 2014 Toyota Camry (XV50) | CAN 500k; OBD-II on 0x7DF/0x7E0+; enhanced diagnostics are KWP2000-style (e.g. 0x21 read by local ID) on ISO-TP; body modules sit behind 0x750 with an extended-address byte |
+| 2024 Toyota Venza (XU80, hybrid) | Not known yet: no session has run on it (#401) |
 
 ## File format
 
@@ -144,10 +145,16 @@ guess.
 
 On the A7 only six modules' addresses are confirmed by this list, each slot's request ID matching the module's (brakes
 `03`, acc `13`, acc 2 `8B`, sensor cluster `3B`, steering `44`, image processing `8E`). The airbag `15`, climate `08`,
-parking brake `53`, headlight range `55`, tire pressure `65`, camera `6C` and rear lid `6D` are each the module's own
-claim: the list has the address but no request ID for its slot, so each was matched by the name the module gave at its
-CAN ID (#231). Car session 12 (#334) read each module's F197 and F19E at that CAN ID, and they match the module the profile names. The head-up
-display's `82` comes from an Audi bulletin.
+rear climate `28`, parking brake `53`, headlight range `55`, top view `6C`, rear lid `6D`, night vision `84`, camera `85`,
+belt tensioners `8F` and `90` and scr `AC` are each the module's own claim: the list has the address but no request ID for
+its slot, so each was matched by the name the module gave at its CAN ID (#231). For the airbag, climate, parking brake,
+headlight range and rear lid, car session 12 (#334) read F197 and F19E at that CAN ID again, and they match the module the
+profile names. The head-up display's `82` comes from an Audi bulletin.
+
+Other sources agree on all twelve. A VCDS scan prints F197 as the component and F19E as the ASAM dataset, and the names the
+A7 gives are at the same address in a [2014 S7](https://audizine.com/threads/2014-s7-auto-scan.788489/) (all but `84` and
+`AC`) and in a [2017 A6](https://forums.ross-tech.com/index.php?threads/20559/) (`AC`). Night vision's `84` is in an
+[Audi bulletin](https://static.nhtsa.gov/odi/tsbs/2019/MC-10159810-0001.pdf) for the A6 and A7 (J853).
 
 ## Drafting a profile
 

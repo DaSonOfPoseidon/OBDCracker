@@ -106,6 +106,20 @@ valid profile ends the command with exit status 2 and nothing sent. A profile on
 [safety policy](safety.md) allows, whichever way it was loaded. `--sim` takes built-in names only, and can be given
 together with a profile file, which then sets the addresses used on the simulated car.
 
+## Vehicle profiles (`--profile`)
+
+```sh
+obdcracker --profile a7 scan            # a built-in profile, by name
+obdcracker --profile camry.toml scan    # a profile file
+```
+
+`--profile` takes a built-in profile's name (`a7`) or else reads the value as the path of a profile file
+([format](profiles.md#file-format)). A built-in name wins over a file of that name, so write `./a7` to load the file.
+The file is read once, before any adapter is opened: one that can't be read, isn't UTF-8, is over 4 MiB or isn't a
+valid profile ends the command with exit status 2 and nothing sent. A profile only narrows what the
+[safety policy](safety.md) allows, whichever way it was loaded. `--sim` takes built-in names only, and can be given
+together with a profile file, which then sets the addresses used on the simulated car.
+
 ## Battery voltage
 
 Before `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live` send anything, the CLI asks the adapter what voltage
@@ -304,7 +318,7 @@ reading the gateway's installed-module list and comparing it with the modules it
 `--discover-tp20`; without it the 29 `silent` addresses are `not tried`):
 
 ```
-gateway lists 73 installed modules: 20 found, 29 silent, 24 not in profile
+gateway lists 73 installed modules: 25 found, 29 silent, 19 not in profile
   05 silent
   34 not in profile (request 0x755)
   22 not in profile (request 0x71D)
@@ -321,9 +335,10 @@ twice. The statuses:
 - `not in profile`: no profile module has that VAG address. That includes a module the profile lists without a
   `vag_address`.
 
-A `found` module is only as certain as its profile address. On the A7, seven addresses (airbag 15, climate 08, parking
-brake 53, headlight range 55, tire pressure 65, camera 6C, rear lid 6D) are each the module's own claim, not confirmed by
-the gateway's list ([profiles](profiles.md#gateway-list)).
+A `found` module is only as certain as its profile address. On the A7, twelve addresses (airbag 15, climate 08, rear
+climate 28, parking brake 53, headlight range 55, top view 6C, rear lid 6D, night vision 84, camera 85, belt tensioners
+8F and 90, scr AC) are each the module's own claim, not confirmed by the gateway's list
+([profiles](profiles.md#gateway-list)).
 
 If the list can't be read, scan prints a `warning:` and its result and exit status are unchanged. `--dry-run` says
 which two reads a live scan adds.

@@ -1180,7 +1180,7 @@ id = 0x0600
 hex = "14 11"
 
 [[ecu]]
-module = "tire pressure"
+module = "scr"
 dtc_reports = [0x02]
 status_availability = 0x19
 
