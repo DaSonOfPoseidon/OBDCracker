@@ -195,8 +195,8 @@ impl Discovery29 {
 }
 
 /// A range of request IDs to try for modules a profile doesn't list, each answering on its
-/// request ID plus a fixed offset. No candidate's request ID may be any module's or candidate's
-/// reply ID.
+/// request ID plus a fixed offset. An ID that a candidate before it is answered on isn't asked, and
+/// no other may be a listed module's reply ID.
 ///
 /// See [`docs/profiles.md#discovery-ranges`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/profiles.md#discovery-ranges).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -451,11 +451,12 @@ pub enum ProfileError {
     DiscoveryRange,
     /// The 29-bit discovery range holds more than [`Discovery29::MAX_IDS`] request IDs.
     Discovery29TooLong,
-    /// The discovery range doesn't fit the modules: a candidate's request ID is a reply ID, is
+    /// The discovery range doesn't fit the modules: an ID it would ask is a reply ID, is
     /// outside 0x700..=0x7FF, or is a module's request ID with another reply ID, and so on.
     Discovery(NarrowingError),
     /// The wide discovery range is empty, or isn't within the discovery range's reply IDs (the
-    /// only IDs the first pass can show no module answers on), or goes past 0x7FF.
+    /// only IDs the first pass can show no module answers on), or goes past 0x7FF, or follows a
+    /// discovery range with some of its own reply IDs in it.
     WideDiscoveryRange,
     /// The TP2.0 discovery list has no address.
     EmptyTp20Discovery,
@@ -549,7 +550,8 @@ impl fmt::Display for ProfileError {
             ),
             Self::Discovery(e) => write!(f, "discovery: {e}"),
             Self::WideDiscoveryRange => f.write_str(
-                "discovery: the wide range must lie within the discovery range's reply IDs",
+                "discovery: the wide range must lie within the discovery range's reply IDs, none of \
+                 which may be in the discovery range itself",
             ),
             Self::EmptyTp20Discovery => f.write_str("TP2.0 discovery: no address is listed"),
             Self::Tp20Address(address) => write!(
@@ -719,24 +721,44 @@ impl Profile {
     }
 
     /// Each request ID in the discovery range with its reply ID, in order; none without one.
-    /// One whose reply ID is a listed module's request ID is left out, and so is one past 0x7FF.
+    /// Left out are an ID that an earlier candidate is answered on, one whose reply ID is a listed
+    /// module's request ID or the OBD-II broadcast ID (0x7DF), and one past 0x7FF.
     #[must_use]
     pub fn candidates(&self) -> Vec<ModuleIds> {
         let Some(discovery) = self.discovery else {
             return Vec::new();
         };
+        let mut pairs = self.discovery_pairs(discovery);
+        pairs.retain(|&pair| self.is_candidate(pair));
+        pairs
+    }
+
+    // Every ID of the discovery range that no earlier candidate is answered on, with its reply ID.
+    // Not all are candidates: `is_candidate`.
+    fn discovery_pairs(&self, discovery: Discovery) -> Vec<ModuleIds> {
         let last = discovery.last_request_id.min(*DIAGNOSTIC_IDS.end());
-        (discovery.first_request_id..=last)
-            .map(|request| ModuleIds {
+        let mut replies = HashSet::new();
+        let mut pairs = Vec::new();
+        for request in discovery.first_request_id..=last {
+            if replies.contains(&request) {
+                continue;
+            }
+            let pair = ModuleIds {
                 request,
                 reply: request.saturating_add(discovery.reply_offset),
-            })
-            .filter(|candidate| {
-                self.modules
-                    .iter()
-                    .all(|module| module.request_id != candidate.reply)
-            })
-            .collect()
+            };
+            // The broadcast ID counts as answered on, though that pair is never asked, so that a
+            // range may pass over it.
+            if self.is_candidate(pair) || pair.reply == OBD_FUNCTIONAL_ID {
+                replies.insert(pair.reply);
+            }
+            pairs.push(pair);
+        }
+        pairs
+    }
+
+    fn is_candidate(&self, pair: ModuleIds) -> bool {
+        pair.reply != OBD_FUNCTIONAL_ID && self.modules.iter().all(|m| m.request_id != pair.reply)
     }
 
     /// The second, wider pass's candidates ([`Discovery::wide_last_request_id`]): each request ID
@@ -1000,22 +1022,29 @@ impl Profile {
         if discovery.first_request_id > discovery.last_request_id {
             return Err(ProfileError::DiscoveryRange);
         }
+        if discovery.first_request_id < *DIAGNOSTIC_IDS.start() {
+            return Err(ProfileError::Discovery(NarrowingError::Request(
+                discovery.first_request_id,
+            )));
+        }
         // `candidates` stops at 0x7FF, so one past it is refused here.
         if discovery.last_request_id > *DIAGNOSTIC_IDS.end() {
             return Err(ProfileError::Discovery(NarrowingError::Request(
                 discovery.last_request_id,
             )));
         }
-        // Check every ID, not only what `candidates` keeps. A reply ID that is a listed module's
+        // Check every pair, not only what `candidates` keeps. A reply ID that is a listed module's
         // request ID is allowed: that is a module found past the range, then listed.
-        for request in discovery.first_request_id..=discovery.last_request_id {
-            let candidate = ModuleIds {
-                request,
-                reply: request.saturating_add(discovery.reply_offset),
-            };
-            Policy::read_only()
-                .narrowed_to(&[candidate])
-                .map_err(ProfileError::Discovery)?;
+        let pairs = self.discovery_pairs(discovery);
+        let asks_nothing = !pairs.iter().any(|&pair| self.is_candidate(pair));
+        for &pair in &pairs {
+            let request = pair.request;
+            // A pair answered on the broadcast ID is left out, but not if nothing else is asked.
+            if pair.reply != OBD_FUNCTIONAL_ID || asks_nothing {
+                Policy::read_only()
+                    .narrowed_to(&[pair])
+                    .map_err(ProfileError::Discovery)?;
+            }
             if self
                 .modules
                 .iter()
@@ -1037,7 +1066,11 @@ impl Profile {
                     .last_request_id
                     .saturating_add(discovery.reply_offset);
             let wide = discovery.last_request_id.saturating_add(1)..=wide_last;
-            if wide.is_empty()
+            // With replies inside the range, the IDs between its first and last reply ID aren't
+            // all ones it listened on.
+            let range = discovery.first_request_id..=discovery.last_request_id;
+            if pairs.len() != range.count()
+                || wide.is_empty()
                 || !first_replies.contains(wide.start())
                 || !first_replies.contains(wide.end())
                 || wide_last > *DIAGNOSTIC_IDS.end()

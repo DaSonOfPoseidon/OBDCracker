@@ -240,8 +240,8 @@ enum Command {
     /// since the last clear (UDS 0x22 and 0x19)
     Scan {
         /// First look for modules the profile doesn't list: read the part number (UDS 0x22 F187)
-        /// from each request ID in the profile's discovery range (on the A7, 0x700 to 0x769),
-        /// then scan those that answer too
+        /// from each request ID in the profile's discovery range (on the A7, 0x700 to 0x769), but
+        /// not from an ID that another one is answered on, then scan those that answer too
         #[arg(long)]
         discover: bool,
         /// Also read the DIDs the profile says need the extended diagnostic session: each module
@@ -257,7 +257,7 @@ enum Command {
         /// With --discover, then ask these request IDs again, waiting up to 5 s each (about 1 s on
         /// a plain ELM327), unless they answered the first pass: for modules that answer slowly,
         /// such as those the A7 gateway's tables list at 71D and 755. Three hex digits each,
-        /// comma-separated, all in the profile's discovery range
+        /// comma-separated, all of them IDs that --discover asks
         #[arg(long, requires = "discover", value_delimiter = ',', value_parser = parse_request_id)]
         patient_ids: Vec<u32>,
         /// Also look on 29-bit CAN IDs: read the part number (UDS 0x22 F187) from each request ID
@@ -3027,7 +3027,7 @@ fn patient_candidates(
     for &id in ids {
         let Some(&candidate) = candidates.iter().find(|c| c.request == id) else {
             return Err(format!(
-                "--patient-ids: {id:03X} isn't in {name}'s discovery range"
+                "--patient-ids: {id:03X} isn't a request ID that {name}'s discovery asks"
             ));
         };
         if patient.contains(&candidate) {

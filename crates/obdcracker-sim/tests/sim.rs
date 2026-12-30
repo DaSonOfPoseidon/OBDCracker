@@ -1081,6 +1081,40 @@ fn wide_discovery_finds_a_module_past_the_first_range() {
     }
 }
 
+// Toyota's modules answer at +8, so half of the range's IDs are reply IDs, never sent on.
+#[test]
+fn discovery_finds_modules_that_answer_inside_its_own_range() {
+    use obdcracker_transport::discover::discover;
+
+    let profile = |modules: &str| {
+        Profile::from_toml(&format!(
+            "name = \"x\"\nbitrate = 500000\n\
+             [[module]]\nname = \"engine\"\nrequest_id = 0x7E0\nresponse_id = 0x7E8\nprotocol = \"uds\"\n\
+             {modules}\
+             [discovery]\nfirst_request_id = 0x700\nlast_request_id = 0x7F7\nreply_offset = 0x8\n"
+        ))
+        .unwrap()
+    };
+    let car = profile(
+        "[[module]]\nname = \"brakes\"\nrequest_id = 0x7B0\nresponse_id = 0x7B8\nprotocol = \"uds\"\n",
+    );
+    let fixture = "[[ecu]]\nmodule = \"engine\"\n[[ecu.did]]\nid = 0xF187\ntext = \"ENGINE\"\n\
+                   [[ecu]]\nmodule = \"brakes\"\n[[ecu.did]]\nid = 0xF187\ntext = \"BRAKES\"\n";
+    let mut bus = SimBus::new(&car, fixture).unwrap();
+    // Looked for with a profile that doesn't list the brakes.
+    let seed = profile("");
+    let policy = seed.narrow_for_discovery(Policy::read_only()).unwrap();
+    let found = discover(&mut bus, &policy, &seed.candidates(), Timing::default()).unwrap();
+    let found: Vec<_> = found
+        .iter()
+        .map(|f| (f.request_id, f.response_id))
+        .collect();
+    assert_eq!(found, [(0x7B0, 0x7B8), (0x7E0, 0x7E8)]);
+    let sent: Vec<u32> = bus.sent().iter().map(|r| r.target().can_id()).collect();
+    assert_eq!(sent.len(), 127);
+    assert!(sent.iter().all(|id| id & 0x8 == 0), "{sent:X?}");
+}
+
 #[test]
 fn a_tp20_module_opens_a_channel_and_closes_it_once() {
     use obdcracker_core::tp20::Channel;

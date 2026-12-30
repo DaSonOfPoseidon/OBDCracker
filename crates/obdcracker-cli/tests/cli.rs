@@ -1802,6 +1802,63 @@ fn sim_scan_discover_29bit_tries_each_vag_29_bit_id_and_goes_back_to_11_bit() {
 }
 
 #[test]
+fn dry_run_scan_discover_with_replies_in_the_range_sends_one_read_to_each_candidate() {
+    let path = std::env::temp_dir().join(format!("obdcracker-{}-plus8.toml", std::process::id()));
+    std::fs::write(
+        &path,
+        "name = \"Toyota first scan\"\nbitrate = 500000\n\
+         [[module]]\nname = \"engine\"\nrequest_id = 0x7E0\nresponse_id = 0x7E8\nprotocol = \"uds\"\n\
+         [[module]]\nname = \"transmission\"\nrequest_id = 0x7E1\nresponse_id = 0x7E9\n\
+         protocol = \"uds\"\n\
+         [discovery]\nfirst_request_id = 0x700\nlast_request_id = 0x7F7\nreply_offset = 0x8\n",
+    )
+    .unwrap();
+    let profile = path.to_str().unwrap();
+    let out = obdcracker(&["--dry-run", "--profile", profile, "scan", "--discover"]);
+    let refused = obdcracker(&[
+        "--dry-run",
+        "--profile",
+        profile,
+        "scan",
+        "--discover",
+        "--patient-ids",
+        "708",
+    ]);
+    std::fs::remove_file(&path).unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{error}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let sent: Vec<(&str, &str)> = stdout
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(id, _)| id.len() == 3 && u32::from_str_radix(id, 16).is_ok_and(|id| id >= 0x700))
+        .collect();
+    let read = "03 22 F1 87";
+    for id in 0x700..=0x7FF {
+        let id_text = format!("{id:03X}");
+        let frames: Vec<&str> = sent
+            .iter()
+            .filter(|(to, _)| *to == id_text)
+            .map(|(_, frame)| *frame)
+            .collect();
+        let candidate = id <= 0x7F7 && id & 0x8 == 0 && id != 0x7D7;
+        match id {
+            // The broadcast, and the two listed modules, which the scan then reads too.
+            0x7DF => {}
+            0x7E0 | 0x7E1 => assert!(frames[0].starts_with(read), "{id_text}: {frames:?}"),
+            _ if candidate => {
+                assert_eq!(frames.len(), 1, "{id_text}: {frames:?}");
+                assert!(frames[0].starts_with(read), "{id_text}: {frames:?}");
+            }
+            _ => assert_eq!(frames, Vec::<&str>::new(), "{id_text}"),
+        }
+    }
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains("708 isn't a request ID that"), "{error}");
+}
+
+#[test]
 fn dry_run_scan_discover_29bit_lists_the_29_bit_reads() {
     let out = obdcracker(&["--dry-run", "--profile", "a7", "scan", "--discover-29bit"]);
     assert!(

@@ -136,21 +136,27 @@ of two faults rose.
 ### Discovery ranges
 
 Discovery looks for modules the profile doesn't list. Every candidate must be a request and reply pair the safety
-policy accepts (`Policy::narrowed_to`), and validation checks every ID in a range, then filters.
+policy accepts (`Policy::narrowed_to`), and validation checks every ID a range would ask before filtering any out.
 
-`[discovery]` is a range of request IDs, each answering on its request ID plus `reply_offset` (0x6A on VAG cars):
+`[discovery]` is a range of request IDs, each answering on its request ID plus `reply_offset` (0x6A on VAG cars, 8 on
+Toyotas):
 
-- `first_request_id` and `last_request_id`: the range, first no later than last and at most 0x7FF.
-- No request ID in the range may be any module's or candidate's reply ID: a request sent there would look like that
-  module's reply to everything listening. A candidate whose reply ID is a listed module's request ID is left out of
-  `Profile::candidates`, by design: it is a module found past the range, then listed.
+- `first_request_id` and `last_request_id`: the range, first no later than last, within 0x700 to 0x7FF.
+- No request goes to a reply ID, since it would look like that module's reply to everything listening. The range is
+  walked in order, and an ID that a candidate before it is answered on isn't asked. With an offset of 8, 0x700 to 0x7F7
+  asks 0x700 to 0x707, 0x710 to 0x717 and so on, so start the range on a request ID. Any other ID in the range that is a
+  listed module's reply ID is an error.
+- A candidate whose reply ID is a listed module's request ID is left out of `Profile::candidates`, by design: it is a
+  module found past the range, then listed.
+- A candidate whose reply ID would be 0x7DF, the OBD-II broadcast, is left out too (0x7D7 with an offset of 8), without
+  a note. A range that asks nothing else is an error.
 - `wide_last_request_id` (optional) ends a second, wider pass. It starts right after `last_request_id`, with the same
   reply offset, and must lie within the first pass's reply IDs (the only IDs the first pass can show no module answers
-  on), up to 0x7FF. The wide pass skips any OBD-II ID (0x7DF..=0x7EF) and any ID a known module (listed, or found by
-  the first pass) uses, except a candidate that is exactly a known module's request and reply pair. A module that
-  exists and stayed silent in the first pass may still own one of its IDs, so the wide pass can send on that module's
-  reply ID. It is opt-in: a stray read there is a frame no module receives, since modules
-  only send on their reply IDs.
+  on), up to 0x7FF. It can't follow a range with some of its own reply IDs in it, as on Toyotas. The wide pass skips any
+  OBD-II ID (0x7DF..=0x7EF) and any ID a known module (listed, or found by the first pass) uses, except a candidate that
+  is exactly a known module's request and reply pair. A module that exists and stayed silent in the first pass may still
+  own one of its IDs, so the wide pass can send on that module's reply ID. It is opt-in: a stray read there is a frame
+  no module receives, since modules only send on their reply IDs.
 - Before the wide pass, `Profile::recheck_candidates` looks again, more patiently, at first-pass candidates that
   didn't answer and whose reply ID the wide pass would use. That finds a module that was only slow or asleep. One that
   doesn't answer `22 F187` at all stays unseen.
