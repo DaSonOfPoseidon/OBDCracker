@@ -18,6 +18,7 @@
 //! ```
 
 pub mod draft;
+pub mod obdb;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;

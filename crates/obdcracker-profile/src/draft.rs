@@ -1,6 +1,7 @@
-//! A profile drafted from what was observed, to be reviewed before use: see
+//! A profile drafted from what was observed or imported, to be reviewed before use: see
 //! [`docs/profiles.md#drafting-a-profile`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/profiles.md#drafting-a-profile).
 
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
 use crate::{
@@ -17,11 +18,14 @@ pub struct Draft {
     pub header: Vec<String>,
     /// What was left out of the profile, and why.
     pub notes: Vec<String>,
+    /// Comments written above a module, or above one of its DIDs, in the file, keyed by the
+    /// module's name and the DID (`None` for the module itself).
+    pub comments: BTreeMap<(String, Option<u16>), String>,
 }
 
 impl Draft {
-    /// The draft as a profile file, with its header as comments (the notes aren't in it) and CAN
-    /// IDs and DIDs in hex.
+    /// The draft as a profile file, with its header and [`Draft::comments`] as comments (the notes
+    /// aren't in it) and CAN IDs and DIDs in hex.
     ///
     /// # Errors
     ///
@@ -30,14 +34,10 @@ impl Draft {
     pub fn to_toml(&self) -> Result<String, ProfileError> {
         self.profile.validate()?;
         let mut out = String::new();
-        // A comment ends at the end of its line, and TOML allows no control character in one.
-        for line in self.header.iter().flat_map(|entry| entry.split('\n')) {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            out.push_str("# ");
-            out.extend(line.chars().map(|c| if c.is_control() { '?' } else { c }));
-            out.push('\n');
+        for entry in &self.header {
+            write_comment(&mut out, entry);
         }
-        write_profile(&mut out, &self.profile)
+        write_profile(&mut out, &self.profile, &self.comments)
             .map_err(|e| ProfileError::Toml(format!("can't write the profile: {e}")))?;
         if out.len() as u64 > Profile::MAX_FILE_BYTES {
             return Err(ProfileError::Toml(
@@ -58,8 +58,20 @@ fn quoted(text: &str) -> toml::Value {
     toml::Value::String(text.to_owned())
 }
 
+// A comment ends at the end of its line, and TOML allows no control character in one.
+fn write_comment(out: &mut String, comment: &str) {
+    for line in comment.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        out.push_str("# ");
+        out.extend(line.chars().map(|c| if c.is_control() { '?' } else { c }));
+        out.push('\n');
+    }
+}
+
+type Comments = BTreeMap<(String, Option<u16>), String>;
+
 // Every struct is taken apart, so a new field can't be left out of the file unnoticed.
-fn write_profile(out: &mut String, profile: &Profile) -> fmt::Result {
+fn write_profile(out: &mut String, profile: &Profile, comments: &Comments) -> fmt::Result {
     let Profile {
         name,
         bitrate,
@@ -76,7 +88,7 @@ fn write_profile(out: &mut String, profile: &Profile) -> fmt::Result {
         write_vin(out, vin)?;
     }
     for module in modules {
-        write_module(out, module)?;
+        write_module(out, module, comments)?;
     }
     if let Some(&Discovery {
         first_request_id,
@@ -139,7 +151,7 @@ fn write_vin(out: &mut String, vin: &VinRule) -> fmt::Result {
     Ok(())
 }
 
-fn write_module(out: &mut String, module: &Module) -> fmt::Result {
+fn write_module(out: &mut String, module: &Module, comments: &Comments) -> fmt::Result {
     let Module {
         name,
         vag_address,
@@ -150,7 +162,11 @@ fn write_module(out: &mut String, module: &Module) -> fmt::Result {
         dids,
         dtcs,
     } = module;
-    writeln!(out, "\n[[module]]")?;
+    out.push('\n');
+    if let Some(comment) = comments.get(&(name.clone(), None)) {
+        write_comment(out, comment);
+    }
+    writeln!(out, "[[module]]")?;
     writeln!(out, "name = {}", quoted(name))?;
     if let Some(address) = vag_address {
         writeln!(out, "vag_address = 0x{address:02X}")?;
@@ -174,7 +190,11 @@ fn write_module(out: &mut String, module: &Module) -> fmt::Result {
             length,
             session,
         } = did;
-        writeln!(out, "\n[[module.did]]")?;
+        out.push('\n');
+        if let Some(comment) = comments.get(&(module.name.clone(), Some(*id))) {
+            write_comment(out, comment);
+        }
+        writeln!(out, "[[module.did]]")?;
         writeln!(out, "id = 0x{id:04X}")?;
         writeln!(out, "name = {}", quoted(name))?;
         let decode = match decode {
