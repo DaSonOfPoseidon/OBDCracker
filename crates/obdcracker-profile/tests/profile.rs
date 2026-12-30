@@ -1409,7 +1409,7 @@ fn rejects_a_gateway_list_that_does_not_fit_the_profile() {
 #[test]
 fn a_gateway_list_needs_a_plain_uds_module() {
     let kwp = "protocol = \"kwp2000\"\n";
-    let extended = "protocol = \"uds\"\nextended_address = 0x12\n";
+    let extended = "protocol = \"uds\"\nextended_address = 0x2A\n";
     for protocol in [kwp, extended] {
         let toml = format!(
             "name = \"car\"\nbitrate = 500000\n\n[[module]]\nname = \"gateway\"\n\
@@ -1891,7 +1891,7 @@ fn a_profile_narrows_to_each_modules_sub_address() {
 
 #[test]
 fn a_profile_refuses_a_sub_address_the_policy_refuses() {
-    for address in [0x01, 0x05, 0x07] {
+    for address in [0x01, 0x05, 0x07, 0x10, 0x1F] {
         let toml = SUB_ADDRESSED.replace("0x6D", &format!("0x{address:02X}"));
         let error = Profile::from_toml(&toml).unwrap_err();
         assert_eq!(
@@ -1903,7 +1903,8 @@ fn a_profile_refuses_a_sub_address_the_policy_refuses() {
         );
         assert!(error.to_string().contains("camera"), "{error}");
     }
-    for address in [0x00, 0x08, 0xFF] {
+    // SUB_ADDRESSED's radar already loads at 0x0F.
+    for address in [0x00, 0x08, 0x20, 0xFF] {
         let toml = SUB_ADDRESSED.replace("0x6D", &format!("0x{address:02X}"));
         assert!(Profile::from_toml(&toml).is_ok(), "{address:02X}");
     }

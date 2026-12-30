@@ -96,7 +96,7 @@ impl Target {
 
     /// The target for the module at extended address `address` behind the 11-bit request ID
     /// `id`. [`Policy::approve`] refuses it unless the policy is narrowed to that module, and
-    /// always for an address from 0x01 to 0x07.
+    /// always for an address from 0x01 to 0x07 or 0x10 to 0x1F.
     #[must_use]
     pub fn physical_extended(id: u32, address: u8) -> Self {
         Self::PhysicalExtended { id, address }
@@ -196,7 +196,7 @@ pub enum NarrowingError {
     RequestIsReply(u32),
     /// A request ID with two different reply IDs.
     AmbiguousReply(u32),
-    /// An extended address from 0x01 to 0x07, which the policy refuses anyway.
+    /// An extended address from 0x01 to 0x07 or 0x10 to 0x1F, which the policy refuses anyway.
     Address(u8),
     /// An extended address on a 29-bit request ID.
     AddressOn29Bit(u32),
@@ -331,14 +331,14 @@ impl Policy {
     ///
     /// # Errors
     ///
-    /// An extended address from 0x01 to 0x07, a request ID the policy refuses anyway, an extended
-    /// address on a 29-bit ID, a reply ID it can't be ([`NarrowingError::Reply`]), an ID that is
-    /// both a request ID and a reply ID, or a request ID with two reply IDs or used both with and
-    /// without an extended address.
+    /// An extended address from 0x01 to 0x07 or 0x10 to 0x1F, a request ID the policy refuses
+    /// anyway, an extended address on a 29-bit ID, a reply ID it can't be
+    /// ([`NarrowingError::Reply`]), an ID that is both a request ID and a reply ID, or a request
+    /// ID with two reply IDs or used both with and without an extended address.
     pub fn narrowed_to(self, modules: &[ModuleIds]) -> Result<Self, NarrowingError> {
         for module in modules {
             if let Some(address) = module.address
-                && reads_as_a_length(address)
+                && normal_addressing_would_act_on(address)
             {
                 return Err(NarrowingError::Address(address));
             }
@@ -691,7 +691,7 @@ fn check_target(target: Target, kind: Kind) -> Result<(), Rejection> {
         Target::Physical29(id) => is_29_bit_request(id),
         Target::Physical(id) => is_11_bit_request(id),
         Target::PhysicalExtended { id, address } => {
-            is_11_bit_request(id) && !reads_as_a_length(address)
+            is_11_bit_request(id) && !normal_addressing_would_act_on(address)
         }
         // Only the policy's own TP2.0 builders use these.
         Target::Tp20Setup(_) | Target::Tp20Channel(_) => false,
@@ -704,10 +704,11 @@ fn is_11_bit_request(id: u32) -> bool {
     (0x700..=MAX_11_BIT).contains(&id) && id != OBD_FUNCTIONAL_ID && !OBD_RESPONSE_IDS.contains(&id)
 }
 
-// Extended addresses that a module on the same ID with normal addressing would read as a single
-// frame's length: `01 04 ..` is OBD-II mode 04, which clears DTCs (docs/safety.md#addressing).
-fn reads_as_a_length(address: u8) -> bool {
-    (0x01..=0x07).contains(&address)
+// Extended addresses that a module on the same ID with normal addressing would act on: it reads
+// 0x01..=0x07 as a single frame's length (`01 04 ..` is OBD-II mode 04, which clears DTCs), and
+// 0x10..=0x1F as a first frame (docs/safety.md#addressing).
+fn normal_addressing_would_act_on(address: u8) -> bool {
+    matches!(address, 0x01..=0x07 | 0x10..=0x1F)
 }
 
 // The UDS and OBD-II allowlist. Returns None for anything not on it, including malformed lengths.

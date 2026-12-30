@@ -851,12 +851,12 @@ proptest! {
 #[test]
 fn an_extended_address_the_policy_refuses_is_left_out_with_a_note() {
     let spare = read("720", "728", "0001");
-    for address in ["01", "07"] {
+    for address in ["01", "07", "10", "1F"] {
         let draft = drafted(&[ext("750", "758", address, "0001"), spare.clone()]);
         assert_eq!(names(&draft), ["module 720"], "{address}");
         noted(&draft, &[&format!("750 {address}"), "refuses"]);
     }
-    for address in ["00", "08"] {
+    for address in ["00", "08", "0F", "20"] {
         let draft = drafted(&[ext("750", "758", address, "0001")]);
         assert_eq!(names(&draft), [format!("module 750 {address}")]);
     }

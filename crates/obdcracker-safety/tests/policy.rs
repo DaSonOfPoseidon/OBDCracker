@@ -1444,7 +1444,7 @@ fn a_sub_addressed_module_follows_its_protocols_allowlist() {
 }
 
 #[test]
-fn narrowing_refuses_an_address_a_normal_addressed_module_would_read_as_a_length() {
+fn narrowing_refuses_an_address_a_normal_addressed_module_would_act_on() {
     // The reads below cover every read service.
     for sid in READ_SERVICES {
         assert!(UDS_READS.iter().any(|read| read[0] == sid), "{sid:02X}");
@@ -1452,7 +1452,7 @@ fn narrowing_refuses_an_address_a_normal_addressed_module_would_read_as_a_length
     for sid in KWP2000_READ_SERVICES {
         assert!(KWP2000_READS.iter().any(|read| read[0] == sid), "{sid:02X}");
     }
-    for address in 0x01..=0x07 {
+    for address in (0x01..=0x07).chain(0x10..=0x1F) {
         // Whatever else is wrong with the module's IDs.
         for module in [sub(0x750, 0x758, address), sub(0x7E8, 0x7F0, address)] {
             assert_eq!(
@@ -1476,7 +1476,10 @@ fn narrowing_refuses_an_address_a_normal_addressed_module_would_read_as_a_length
             }
         }
     }
-    for address in [0x00, 0x08, 0x2A, 0xFF] {
+    // Both sides of each refused range, and the known Toyota addresses.
+    for address in [
+        0x00, 0x08, 0x0F, 0x20, 0x2A, 0x2C, 0x40, 0x5F, 0x6D, 0xC7, 0xFF,
+    ] {
         assert!(
             Policy::read_only()
                 .narrowed_to(&[sub(0x750, 0x758, address)])
@@ -1488,7 +1491,7 @@ fn narrowing_refuses_an_address_a_normal_addressed_module_would_read_as_a_length
 
 // The policy's rule, checked against the codec instead of its own list of addresses.
 #[test]
-fn no_approved_frame_to_a_sub_address_is_a_whole_request_with_normal_addressing() {
+fn no_approved_frame_to_a_sub_address_starts_a_request_with_normal_addressing() {
     let mut allowed = 0;
     for address in 0..=0xFF {
         let Ok(policy) = Policy::read_only().narrowed_to(&[sub(0x750, 0x758, address)]) else {
@@ -1511,7 +1514,7 @@ fn no_approved_frame_to_a_sub_address_is_a_whole_request_with_normal_addressing(
                             padded[..frame.as_bytes().len()].copy_from_slice(frame.as_bytes());
                             let heard = Frame::parse(&padded, Addressing::Normal);
                             assert!(
-                                !matches!(heard, Ok(Frame::Single(_))),
+                                !matches!(heard, Ok(Frame::Single(_) | Frame::First { .. })),
                                 "{padded:02X?} is {heard:?}"
                             );
                         }
@@ -1529,8 +1532,8 @@ fn no_approved_frame_to_a_sub_address_is_a_whole_request_with_normal_addressing(
             }
         }
     }
-    // Every address but 01 to 07.
-    assert_eq!(allowed, 249);
+    // Every address but 01 to 07 and 10 to 1F.
+    assert_eq!(allowed, 233);
 }
 
 #[test]

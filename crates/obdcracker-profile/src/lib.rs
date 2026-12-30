@@ -229,7 +229,7 @@ pub struct Module {
     /// The diagnostic protocol the module speaks.
     pub protocol: Protocol,
     /// The sub-address byte for ISO-TP extended addressing, if the module uses it. Not 0x01 to
-    /// 0x07, which [`Profile::validate`] refuses.
+    /// 0x07 or 0x10 to 0x1F, which [`Profile::validate`] refuses.
     pub extended_address: Option<u8>,
     /// The data identifiers this module can read beyond the standard ones.
     #[serde(rename = "did", default)]
@@ -409,8 +409,8 @@ pub enum ProfileError {
         /// The ID.
         id: u32,
     },
-    /// A module's extended address is one the safety policy refuses, 0x01 to 0x07
-    /// ([`NarrowingError::Address`]).
+    /// A module's extended address is one the safety policy refuses, 0x01 to 0x07 or 0x10 to
+    /// 0x1F ([`NarrowingError::Address`]).
     ExtendedAddress {
         /// The module.
         module: String,
