@@ -111,8 +111,20 @@ pub fn from_log(entries: &[Entry], options: &Options) -> Result<Draft, DraftErro
     let mut log = Log::default();
     for entry in entries {
         match &entry.record {
-            Record::Tx { id, payload } => log.request(*id, payload, entry.ts_ms),
-            Record::Rx { id, payload } => log.reply(*id, payload, entry)?,
+            Record::Tx {
+                id,
+                address: Some(address),
+                ..
+            } => log.sub_addressed_request(*id, *address),
+            Record::Tx { id, payload, .. } => log.request(*id, payload, entry.ts_ms),
+            Record::Rx {
+                id,
+                address: Some(_),
+                ..
+            } => {
+                log.sub_addressed_ids.insert(*id);
+            }
+            Record::Rx { id, payload, .. } => log.reply(*id, payload, entry)?,
             Record::Command { command, answer } => log.command(command, answer),
             _ => {}
         }
@@ -180,6 +192,10 @@ struct Log<'a> {
     // frame.
     extended: BTreeMap<u32, u64>,
     pairs: BTreeMap<(u32, u32), Seen>,
+    // The request ID and address of each sub-addressed module a request went to, and every ID such
+    // a request or reply used.
+    sub_addressed: BTreeSet<(u32, u8)>,
+    sub_addressed_ids: BTreeSet<u32>,
     // The VIN and the line it was first read on.
     vin: Option<(String, usize)>,
     protocol_set: bool,
@@ -223,6 +239,15 @@ impl<'a> Log<'a> {
                 was_extended,
             });
         }
+    }
+
+    // A draft holds no sub-addressed module yet (#112), and nothing of one may be read as the
+    // plain module on the same IDs.
+    fn sub_addressed_request(&mut self, id: u32, address: u8) {
+        self.requested = true;
+        self.open = None;
+        self.sub_addressed.insert((id, address));
+        self.sub_addressed_ids.insert(id);
     }
 
     fn command(&mut self, command: &str, answer: &str) {
@@ -373,7 +398,13 @@ impl<'a> Log<'a> {
             years: None,
         });
 
-        let modules = modules(self.pairs, &mut header, &mut notes);
+        notes.extend(self.sub_addressed.iter().map(|(id, address)| {
+            format!(
+                "skipped the requests to {id:03X} {address:02X}: a draft holds no module with an \
+                 extended address yet"
+            )
+        }));
+        let modules = modules(self.pairs, &self.sub_addressed_ids, &mut header, &mut notes);
         if modules.is_empty() {
             notes.push("no module is listed".to_owned());
         }
@@ -402,6 +433,7 @@ impl<'a> Log<'a> {
 // A module for each pairing that can be told apart and showed which protocol it speaks.
 fn modules(
     pairs: BTreeMap<(u32, u32), Seen>,
+    sub_addressed_ids: &BTreeSet<u32>,
     header: &mut Vec<String>,
     notes: &mut Vec<String>,
 ) -> Vec<Module> {
@@ -418,6 +450,15 @@ fn modules(
             notes.push(format!(
                 "left out {pair}: one of those IDs is in another pairing too, so which module is \
                  where isn't known"
+            ));
+            continue;
+        }
+        if [request, reply]
+            .iter()
+            .any(|id| sub_addressed_ids.contains(id))
+        {
+            notes.push(format!(
+                "left out {pair}: a module with an extended address uses one of those IDs"
             ));
             continue;
         }

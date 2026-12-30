@@ -738,3 +738,69 @@ proptest! {
         }
     }
 }
+
+fn addressed(dir: &str, id: &str, address: &str, payload: &str) -> String {
+    line(&format!(
+        r#""dir":"{dir}","id":"{id}","address":"{address}","payload":"{payload}""#
+    ))
+}
+
+#[test]
+fn a_sub_addressed_module_is_left_out_not_read_as_a_plain_one() {
+    let engine = read("7E0", "7E8", 0xF187, b"A");
+    let mut lines = engine.to_vec();
+    lines.extend([
+        addressed("tx", "750", "2A", "22 F1 87"),
+        addressed("rx", "758", "2A", "62 F1 87 41"),
+        // A plain reply to an addressed request answers nothing.
+        addressed("tx", "710", "40", "22 F1 87"),
+        rx("77A", "62 F1 87 41"),
+    ]);
+    let draft = drafted(&lines);
+    assert_eq!(ids(&draft), [(0x7E0, 0x7E8)], "{draft:?}");
+    for module in ["750 2A", "710 40"] {
+        assert!(notes(&draft).contains(module), "{}", notes(&draft));
+    }
+    assert!(
+        notes(&draft).contains("extended address"),
+        "{}",
+        notes(&draft)
+    );
+}
+
+#[test]
+fn a_plain_module_on_a_sub_addressed_ones_ids_is_left_out() {
+    let request = addressed("tx", "750", "2A", "22 F1 87");
+    let reply = addressed("rx", "758", "2A", "62 F1 87 41");
+    // The plain pairing shares the request ID, the reply ID, or is only answered from an address.
+    for plain in [
+        read("750", "758", 0xF187, b"A").to_vec(),
+        read("750", "759", 0xF187, b"A").to_vec(),
+        read("751", "758", 0xF187, b"A").to_vec(),
+        read("758", "760", 0xF187, b"A").to_vec(),
+    ] {
+        let mut lines = vec![request.clone(), reply.clone()];
+        lines.extend(plain);
+        let draft = drafted(&lines);
+        assert_eq!(ids(&draft), [], "{draft:?}");
+        assert!(
+            notes(&draft).contains("extended address"),
+            "{}",
+            notes(&draft)
+        );
+    }
+    // A reply with an address answers no plain request, and its ID is taken.
+    let draft = drafted(&[
+        tx("750", "22 F1 87"),
+        reply.clone(),
+        rx("758", "62 F1 87 41"),
+    ]);
+    assert_eq!(ids(&draft), [], "{draft:?}");
+}
+
+#[test]
+fn a_log_of_only_sub_addressed_requests_drafts_no_module() {
+    let draft = drafted(&[addressed("tx", "750", "2A", "22 F1 87")]);
+    assert_eq!(ids(&draft), []);
+    assert!(notes(&draft).contains("750 2A"), "{}", notes(&draft));
+}

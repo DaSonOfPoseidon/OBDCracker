@@ -32,6 +32,8 @@ pub enum Record {
     Tx {
         /// The CAN ID it went to.
         id: u32,
+        /// The extended-address byte, for a sub-addressed module.
+        address: Option<u8>,
         /// The reassembled request, service ID first.
         payload: Vec<u8>,
     },
@@ -39,6 +41,8 @@ pub enum Record {
     Rx {
         /// The CAN ID it came from.
         id: u32,
+        /// The extended-address byte, for a sub-addressed module.
+        address: Option<u8>,
         /// The reassembled reply, service ID first.
         payload: Vec<u8>,
     },
@@ -168,10 +172,12 @@ fn entry(text: &[u8], number: usize) -> Result<Entry, String> {
     let record = match fields.string("dir")?.as_str() {
         "tx" => Record::Tx {
             id: fields.id()?,
+            address: fields.address()?,
             payload: fields.payload()?,
         },
         "rx" => Record::Rx {
             id: fields.id()?,
+            address: fields.address()?,
             payload: fields.payload()?,
         },
         "cmd" => Record::Command {
@@ -289,6 +295,19 @@ impl Fields {
             .ok()
             .filter(|&id| id <= MAX_CAN_ID && format!("{id:03X}") == text)
             .ok_or_else(|| "its \"id\" isn't a CAN ID".to_owned())
+    }
+
+    // As the log writes it, and only for a sub-addressed module: two upper-case hex digits.
+    fn address(&mut self) -> Result<Option<u8>, String> {
+        if !self.0.contains_key("address") {
+            return Ok(None);
+        }
+        let text = self.string("address")?;
+        u8::from_str_radix(&text, 16)
+            .ok()
+            .filter(|byte| format!("{byte:02X}") == text)
+            .map(Some)
+            .ok_or_else(|| "its \"address\" isn't a byte in hex".to_owned())
     }
 
     fn payload(&mut self) -> Result<Vec<u8>, String> {
