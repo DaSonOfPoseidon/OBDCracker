@@ -23,8 +23,8 @@ const PROFILE_IDS: RangeInclusive<u32> = 0x700..=0x7FF;
 const LAST_OBD_SERVICE: u8 = 0x0A;
 // Where VW TP2.0 channel setups go.
 const TP20_SETUP: u32 = 0x200;
-// Twice ISO 14229-2's S3 server time: a module that has heard nothing for longer has left the
-// extended session, even if it keeps the session longer than the standard says.
+// How long a module must be quiet to be taken as out of the extended session: twice ISO 14229-2's
+// S3 server time, for one that keeps the session somewhat longer than the standard's 5 s.
 const SESSION_LAPSE_MS: u64 = 10_000;
 const BAD_VIN: &str = "a VIN reply that holds no valid VIN was ignored";
 
@@ -110,7 +110,6 @@ impl std::error::Error for DraftError {}
 pub fn from_log(entries: &[Entry], options: &Options) -> Result<Draft, DraftError> {
     let mut log = Log::default();
     for entry in entries {
-        log.lapse(entry.ts_ms);
         match &entry.record {
             Record::Tx { id, payload } => log.request(*id, payload, entry.ts_ms),
             Record::Rx { id, payload } => log.reply(*id, payload, entry)?,
@@ -165,12 +164,11 @@ struct Log<'a> {
 }
 
 impl<'a> Log<'a> {
-    fn lapse(&mut self, now: u64) {
+    fn request(&mut self, id: u32, payload: &'a [u8], now: u64) {
+        // Only here: a reply can take longer than this to arrive, and the module heard its request
+        // in time.
         self.extended
             .retain(|_, last| now.saturating_sub(*last) <= SESSION_LAPSE_MS);
-    }
-
-    fn request(&mut self, id: u32, payload: &'a [u8], now: u64) {
         for (module, last) in &mut self.extended {
             if *module == id || id == FUNCTIONAL {
                 *last = now;
@@ -291,6 +289,8 @@ impl<'a> Log<'a> {
                     samples.same_length &= samples.length == data.len();
                     samples.printable &= printable;
                 }
+            } else if did == uds::did::VIN {
+                self.ignored.insert(BAD_VIN);
             }
         } else if let [0x22, asked @ ..] = open.payload {
             let dids = asked.as_chunks::<2>().0;

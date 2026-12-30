@@ -391,6 +391,17 @@ fn only_a_quiet_module_has_left_the_extended_session() {
         at(9_000, &tx("714", "3E 80")),
     ];
     assert_eq!(listed_after_quiet(&other, 15_000), [0x0600, 0x0601]);
+    // A slow reply is to a request the module heard in time, and restarts the count.
+    let [slow_request, slow_reply] = read("710", "77A", 0x0602, &[1, 2, 3]);
+    let slow = [
+        request.clone(),
+        reply.clone(),
+        at(9_000, &slow_request),
+        at(20_500, &cmd("ATDPN", "6")),
+        at(21_000, &slow_reply),
+    ];
+    assert_eq!(listed_after_quiet(&slow, 30_999), [0x0600]);
+    assert_eq!(listed_after_quiet(&slow, 31_000), [0x0600, 0x0601]);
     // A clock set back shows no quiet time.
     let ahead = [at(50_000, &request), at(50_000, &reply)];
     assert_eq!(listed_after_quiet(&ahead, 1), [0x0600]);
@@ -473,6 +484,11 @@ fn a_malformed_vin_gives_no_length() {
     let draft = drafted(&lines);
     assert_eq!(listed(&draft), [0xF187]);
     assert!(notes(&draft).contains("no valid VIN"), "{}", notes(&draft));
+
+    // One with no data at all is noted too.
+    let empty = drafted(&[tx("7E0", "22 F1 90"), rx("7E8", "62 F1 90")]);
+    assert_eq!(listed(&empty), [] as [u16; 0]);
+    assert!(notes(&empty).contains("no valid VIN"), "{}", notes(&empty));
 
     // Nor does it spoil the length good reads gave. A filler VIN has the real one.
     for data in [VIN.as_bytes(), &[b'-'; 17]] {
