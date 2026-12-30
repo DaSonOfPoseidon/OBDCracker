@@ -185,6 +185,49 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   `DID XXXX`.
 - **Not drafted:** discovery ranges, the gateway list, VAG addresses, extended addresses and DTC names.
 
+## Importing an OBDb signalset
+
+[`obdcracker profile import-obdb`](usage.md#profile-import-obdb) (`obdb::from_obdb_signalset` in `obdcracker-profile`)
+writes a profile from an [OBDb](https://github.com/OBDb) signalset, a model repo's `signalsets/v3/default.json`. A draft
+is a starting point to review: none of it was read from your car. OBDb's data is CC BY-SA 4.0, so a draft's header
+credits it, and none of it is in this repo.
+
+- **The whole file is refused**, whatever years a command is for, if it has: a key the importer doesn't know at the top
+  level or in a command, its `cmd`, `init` or a filter; a value of the wrong type (`null` included) for a key it reads,
+  or one of those keys twice; a command that doesn't name exactly one of the services `01`, `21` and `22`; a `din`,
+  `dout` or top-level `diagnosticLevel` other than `01` or `03`; an address or identifier with the wrong number of
+  digits or a non-hex character; a `freq` that isn't over 0; or a command without signals, or a signal without a `name`
+  or without bits (`fmt.len`).
+- **Model year:** a command is for the year if it has no `filter` or an empty one (`{}`), or the year is in `years` or
+  from `from` to `to` (either may be left out). A `to` before its `from` is a gap: up to `to`, or from `from`. A filter
+  with an empty `years` and no `from` or `to` fits no year. A file with no command for the year is an error.
+- **Modules** are one for each `hdr` and `eax`. The reply ID is its commands' `rax`, which a command without one takes
+  from its siblings; with none at all, 7E0 to 7E7 without `eax` answer 8 higher. Left out, with a note: a module with
+  no reply ID or two different ones, or with a pair a profile can't hold (an ID outside 0x700..0x7FF, 0x7DF, a request
+  on an OBD-II reply ID 0x7E8..0x7EF, or one ID for both).
+- **Commands left out**, with a note: on 29-bit IDs (a 4-digit `hdr`, a `rax` of over 3 digits, `pri`, or `proto`
+  `15765-4-29bit`), on K-line (`proto` `9141-2` or `14230`, `baud` or `init`), sent to the broadcast 7DF, or with a
+  `tst` that isn't their `eax`.
+- **Shared IDs:** modules with their own `eax` may share a reply ID, and a request ID if they share the reply ID too.
+  A module without `eax` that shares an ID with one that has it is left out; of any other two that can't share an ID,
+  both are.
+- **Protocol:** `uds` with any `22` command, `kwp2000` with only `21` (a comment says so). A module with only `01` is
+  left out. `21` identifiers and `01` PIDs aren't listed, only counted in a note.
+- **DIDs**, from `22`: `text` where ISO 14229-1 says so, else `hex`. No `length`, since the signals give only a minimum,
+  which a comment shows: a wrong length makes a correct reply read as malformed. The name is the first signal's of the
+  first command listing the DID, on one line, or `DID XXXX` when that is blank. `din` `03`, or a `diagnosticLevel` of
+  `03` for a command without `din`, gives `session = "extended"`; a DID listed for both sessions gets the default one,
+  with a note.
+- **Unverified:** `dbg`, or a `dbgfilter` that includes the year (an empty one includes every year), keeps the entry
+  and marks it `unverified` in its comment. A module whose every command is marked says so too.
+- **Names:** `7E0` is `engine` and `7E1` `transmission`, which `fingerprint` looks up; the others are `module XXX` by
+  request ID, with the extended address after it where there is one (`module 750 2A`).
+- **Not drafted:** discovery ranges, `[vin]`, the gateway list, VAG addresses and DTC names.
+
+No command reads a module with an extended address (#112) or a `kwp2000` one yet: `scan` skips both, and `fingerprint`
+refuses a profile whose `engine` or `transmission` is one. An engine or transmission listed as `kwp2000` may still
+answer UDS identification reads; change its `protocol` to `uds` to try it.
+
 ## Narrowing the policy
 
 `Profile::narrow` narrows a safety policy to the car's modules. Physical requests may then only go to a module's
