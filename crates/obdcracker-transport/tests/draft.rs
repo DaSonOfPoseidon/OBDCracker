@@ -1,0 +1,629 @@
+//! Drafting a profile from an audit log: each rule for what goes in and what is left out.
+#![cfg(feature = "serde")]
+
+use std::fmt::Write as _;
+
+use obdcracker_profile::draft::Draft;
+use obdcracker_profile::{Decode, DidDef, DidSession, Module, Profile, ProfileError, Protocol};
+use obdcracker_transport::audit_log;
+use obdcracker_transport::draft::{self, DraftError, Options};
+use obdcracker_transport::hex;
+use proptest::prelude::*;
+
+const VIN: &str = "WVWZZZ1KZAW000001";
+
+fn line(fields: &str) -> String {
+    format!(r#"{{"ts_ms":1,{fields},"link":"usb-serial"}}"#)
+}
+
+fn tx(id: &str, payload: &str) -> String {
+    line(&format!(r#""dir":"tx","id":"{id}","payload":"{payload}""#))
+}
+
+fn rx(id: &str, payload: &str) -> String {
+    line(&format!(r#""dir":"rx","id":"{id}","payload":"{payload}""#))
+}
+
+fn cmd(command: &str, answer: &str) -> String {
+    line(&format!(
+        r#""dir":"cmd","cmd":"{command}","answer":"{answer}""#
+    ))
+}
+
+// A single DID's read and its positive reply.
+fn read(request: &str, reply: &str, did: u16, data: &[u8]) -> [String; 2] {
+    let did = hex(&did.to_be_bytes());
+    [
+        tx(request, &format!("22 {did}")),
+        rx(reply, &format!("62 {did} {}", hex(data))),
+    ]
+}
+
+fn drafted_with(lines: &[String], options: &Options) -> Result<Draft, DraftError> {
+    let mut log = String::new();
+    for line in lines {
+        writeln!(log, "{line}").unwrap();
+    }
+    draft::from_log(&audit_log::parse(log.as_bytes()).unwrap(), options)
+}
+
+fn options(bitrate: Option<u32>) -> Options {
+    let mut options = Options::new("car");
+    options.bitrate = bitrate;
+    options
+}
+
+fn drafted(lines: &[String]) -> Draft {
+    drafted_with(lines, &options(Some(500_000))).unwrap()
+}
+
+fn ids(draft: &Draft) -> Vec<(u32, u32)> {
+    draft
+        .profile
+        .modules
+        .iter()
+        .map(|m| (m.request_id, m.response_id))
+        .collect()
+}
+
+fn only_module(draft: &Draft) -> &Module {
+    assert_eq!(draft.profile.modules.len(), 1, "{draft:?}");
+    &draft.profile.modules[0]
+}
+
+fn did(module: &Module, id: u16) -> &DidDef {
+    module
+        .dids
+        .iter()
+        .find(|d| d.id == id)
+        .unwrap_or_else(|| panic!("no {id:04X} in {module:?}"))
+}
+
+fn notes(draft: &Draft) -> String {
+    draft.notes.join("\n")
+}
+
+#[test]
+fn a_reply_counts_only_when_it_answers_the_last_request() {
+    let draft = drafted(&[
+        // Nothing has been asked yet.
+        rx("77A", "62 F1 87 41"),
+        tx("714", "22 F1 87"),
+        // Another DID's reply, and another service's.
+        rx("77E", "62 F1 89 41"),
+        rx("77E", "59 02 AF"),
+        tx("710", "22 F1 89"),
+        rx("77A", "62 F1 89 41"),
+        // Late: the last request is now this one.
+        rx("77E", "62 F1 87 41"),
+        tx("746", "22 06 00"),
+    ]);
+    assert_eq!(ids(&draft), [(0x710, 0x77A)]);
+}
+
+#[test]
+fn flow_control_isnt_a_request() {
+    let [request, reply] = read("710", "77A", 0xF187, b"ABC");
+    let draft = drafted(&[request, tx("710", "30 00 00"), reply]);
+    assert_eq!(ids(&draft), [(0x710, 0x77A)]);
+    assert_eq!(did(only_module(&draft), 0xF187).length, Some(3));
+}
+
+#[test]
+fn response_pending_keeps_the_request_open() {
+    let draft = drafted(&[
+        tx("710", "22 F1 87"),
+        rx("77A", "7F 22 78"),
+        rx("77A", "7F 22 78"),
+        rx("77A", "62 F1 87 41"),
+    ]);
+    assert_eq!(did(only_module(&draft), 0xF187).length, Some(1));
+}
+
+#[test]
+fn only_response_pending_is_no_answer() {
+    let draft = drafted(&[tx("710", "22 F1 87"), rx("77A", "7F 22 78")]);
+    assert_eq!(ids(&draft), []);
+    assert!(notes(&draft).contains("710"), "{}", notes(&draft));
+}
+
+#[test]
+fn modules_that_share_an_id_are_left_out() {
+    let pairs: [[(&str, &str); 2]; 3] = [
+        // A request ID with two reply IDs.
+        [("710", "77A"), ("710", "77B")],
+        // A reply ID with two request IDs.
+        [("710", "77A"), ("711", "77A")],
+        // One module's reply ID is another's request ID.
+        [("710", "714"), ("714", "77E")],
+    ];
+    for [first, second] in pairs {
+        let mut lines = Vec::new();
+        for (request, reply) in [first, second] {
+            lines.extend(read(request, reply, 0xF187, b"A"));
+        }
+        lines.extend(read("746", "7B0", 0xF187, b"A"));
+        let draft = drafted(&lines);
+        assert_eq!(ids(&draft), [(0x746, 0x7B0)], "{first:?} {second:?}");
+        let notes = notes(&draft);
+        for (request, reply) in [first, second] {
+            assert!(
+                notes.contains(&format!("{request} answered on {reply}")),
+                "{notes}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_module_on_an_id_no_profile_takes_is_left_out() {
+    let mut lines = Vec::new();
+    lines.extend(read("123", "12B", 0xF187, b"A"));
+    lines.extend(read("710", "6FF", 0xF187, b"A"));
+    let draft = drafted(&lines);
+    assert_eq!(ids(&draft), []);
+    let notes = notes(&draft);
+    assert!(notes.contains("6FF"), "{notes}");
+}
+
+#[test]
+fn the_protocol_follows_what_the_module_answered() {
+    let uds = [
+        ("22 F1 87", "62 F1 87 41"),
+        ("19 02 AF", "59 02 AF"),
+        ("22 F1 87", "7F 22 31"),
+        ("19 02 AF", "7F 19 22"),
+    ];
+    for (request, reply) in uds {
+        let draft = drafted(&[tx("710", request), rx("77A", reply)]);
+        assert_eq!(only_module(&draft).protocol, Protocol::Uds, "{reply}");
+        assert!(!draft.header.join("\n").contains("kwp2000"), "{reply}");
+    }
+    let draft = drafted(&[
+        tx("710", "22 F1 87"),
+        rx("77A", "7F 22 11"),
+        tx("710", "19 02 AF"),
+        rx("77A", "7F 19 11"),
+    ]);
+    assert_eq!(only_module(&draft).protocol, Protocol::Kwp2000);
+    let header = draft.header.join("\n");
+    assert!(
+        header.contains("module 710") && header.contains("unconfirmed"),
+        "{header}"
+    );
+    // One other answer is enough to show UDS.
+    let draft = drafted(&[
+        tx("710", "22 F1 87"),
+        rx("77A", "7F 22 11"),
+        tx("710", "19 02 AF"),
+        rx("77A", "59 02 AF"),
+    ]);
+    assert_eq!(only_module(&draft).protocol, Protocol::Uds);
+}
+
+#[test]
+fn a_module_that_answered_only_obd_is_a_note() {
+    let draft = drafted(&[
+        tx("7DF", "09 02"),
+        rx("7EA", &format!("49 02 01 {}", hex(VIN.as_bytes()))),
+        tx("7E1", "09 04"),
+        rx("7E9", "7F 09 11"),
+    ]);
+    assert_eq!(ids(&draft), []);
+    let notes = notes(&draft);
+    assert!(
+        notes.contains("7E1") && notes.contains("7E2") && notes.contains("OBD-II"),
+        "{notes}"
+    );
+}
+
+#[test]
+fn a_session_answer_alone_makes_no_module() {
+    let draft = drafted(&[tx("710", "3E 00"), rx("77A", "7E 00")]);
+    assert_eq!(ids(&draft), []);
+    assert!(notes(&draft).contains("710"), "{}", notes(&draft));
+}
+
+#[test]
+fn engine_and_transmission_are_named_and_modules_are_in_order() {
+    let mut lines = Vec::new();
+    for (request, reply) in [("7E1", "7E9"), ("714", "77E"), ("7E0", "7E8")] {
+        lines.extend(read(request, reply, 0xF187, b"A"));
+    }
+    let draft = drafted(&lines);
+    let names: Vec<&str> = draft.profile.modules.iter().map(|m| &*m.name).collect();
+    assert_eq!(names, ["module 714", "engine", "transmission"]);
+    assert_eq!(draft.profile.name, "car");
+    assert_eq!(draft.profile.discovery, None);
+}
+
+#[test]
+fn a_did_gets_a_length_only_when_every_sample_agrees() {
+    let mut lines = Vec::new();
+    lines.extend(read("710", "77A", 0x0600, &[1, 2]));
+    lines.extend(read("710", "77A", 0x0600, &[3, 4]));
+    lines.extend(read("710", "77A", 0x0601, &[1, 2]));
+    lines.extend(read("710", "77A", 0x0601, &[1, 2, 3]));
+    // Longer than a length can say.
+    lines.extend(read("710", "77A", 0x0602, &vec![0; 0x1_0000]));
+    // Refused, and a reply with no data.
+    lines.push(tx("710", "22 06 03"));
+    lines.push(rx("77A", "7F 22 31"));
+    lines.push(tx("710", "22 06 04"));
+    lines.push(rx("77A", "62 06 04"));
+    let draft = drafted(&lines);
+    let module = only_module(&draft);
+    assert_eq!(did(module, 0x0600).length, Some(2));
+    assert_eq!(did(module, 0x0601).length, None);
+    assert_eq!(did(module, 0x0602).length, None);
+    let listed: Vec<u16> = module.dids.iter().map(|d| d.id).collect();
+    assert_eq!(listed, [0x0600, 0x0601, 0x0602]);
+}
+
+#[test]
+fn a_did_is_text_when_the_standard_says_so_or_every_sample_prints() {
+    let mut lines = Vec::new();
+    // Text by the standard, whatever this car sent.
+    lines.extend(read("710", "77A", 0xF187, &[0, 1]));
+    lines.extend(read("710", "77A", 0xF190, &[b'-'; 17]));
+    lines.extend(read("710", "77A", 0x0600, b"AB \0"));
+    lines.extend(read("710", "77A", 0x0601, b"AB"));
+    lines.extend(read("710", "77A", 0x0601, &[0xFF, 0x41]));
+    lines.extend(read("710", "77A", 0x0602, &[0, 0]));
+    lines.extend(read("710", "77A", 0xF18B, &[0x13, 0x11, 0x19]));
+    let draft = drafted(&lines);
+    let module = only_module(&draft);
+    assert_eq!(did(module, 0xF187).decode, Decode::Text);
+    assert_eq!(did(module, 0xF190).decode, Decode::Text);
+    assert_eq!(did(module, 0xF190).length, Some(17));
+    assert_eq!(did(module, 0x0600).decode, Decode::Text);
+    assert_eq!(did(module, 0x0601).decode, Decode::Hex);
+    assert_eq!(did(module, 0x0602).decode, Decode::Hex);
+    assert_eq!(did(module, 0xF18B).decode, Decode::Hex);
+    assert_eq!(did(module, 0xF187).name, "spare part number");
+    assert_eq!(did(module, 0xF190).name, "VIN");
+    assert_eq!(did(module, 0x0600).name, "DID 0600");
+}
+
+#[test]
+fn a_multi_did_read_shows_uds_and_no_lengths() {
+    let draft = drafted(&[
+        tx("710", "22 F1 87 F1 89"),
+        rx("77A", "62 F1 87 41 F1 89 42"),
+    ]);
+    let module = only_module(&draft);
+    assert_eq!(module.protocol, Protocol::Uds);
+    assert_eq!(module.dids, []);
+    let notes = notes(&draft);
+    assert!(notes.contains("F187") && notes.contains("F189"), "{notes}");
+}
+
+// The DIDs of module 710 drafted from a read of 0600, `between`, then a read of 0601.
+fn dids_after(between: &[String]) -> Draft {
+    let mut lines = Vec::new();
+    lines.extend(read("710", "77A", 0x0600, &[1]));
+    lines.extend_from_slice(between);
+    lines.extend(read("710", "77A", 0x0601, &[1]));
+    drafted(&lines)
+}
+
+fn listed(draft: &Draft) -> Vec<u16> {
+    let module = only_module(draft);
+    assert!(
+        module.dids.iter().all(|d| d.session == DidSession::Default),
+        "{module:?}"
+    );
+    module.dids.iter().map(|d| d.id).collect()
+}
+
+#[test]
+fn a_did_read_in_the_extended_session_is_left_out() {
+    let enter = [tx("710", "10 03"), rx("77A", "50 03 00 32 01 F4")];
+    let draft = dids_after(&enter);
+    assert_eq!(listed(&draft), [0x0600]);
+    let notes = notes(&draft);
+    assert!(
+        notes.contains("0601") && notes.contains("extended"),
+        "{notes}"
+    );
+    assert!(!draft.to_toml().unwrap().contains("session"));
+
+    // Unanswered, the module may still have switched.
+    assert_eq!(listed(&dids_after(&enter[..1])), [0x0600]);
+}
+
+#[test]
+fn a_did_read_back_in_the_default_session_is_listed() {
+    let back = [
+        tx("710", "10 03"),
+        rx("77A", "50 03"),
+        tx("710", "10 01"),
+        rx("77A", "50 01"),
+    ];
+    assert_eq!(listed(&dids_after(&back)), [0x0600, 0x0601]);
+    // A refused switch never left the default session.
+    let refused = [tx("710", "10 03"), rx("77A", "7F 10 22")];
+    assert_eq!(listed(&dids_after(&refused)), [0x0600, 0x0601]);
+    // A new session of the tool resets the adapter; the module's has lapsed by then.
+    let restarted = [
+        tx("710", "10 03"),
+        rx("77A", "50 03"),
+        cmd("ATZ", "ELM327 v1.4b"),
+    ];
+    assert_eq!(listed(&dids_after(&restarted)), [0x0600, 0x0601]);
+    // Another module's extended session says nothing about this one.
+    let other = [tx("714", "10 03"), rx("77E", "50 03")];
+    assert_eq!(listed(&dids_after(&other)), [0x0600, 0x0601]);
+}
+
+#[test]
+fn an_extended_read_changes_nothing_about_a_default_one() {
+    let mut lines = Vec::new();
+    lines.extend(read("710", "77A", 0x0600, b"AB"));
+    lines.push(tx("710", "10 03"));
+    lines.push(rx("77A", "50 03"));
+    lines.extend(read("710", "77A", 0x0600, &[0, 1, 2]));
+    let draft = drafted(&lines);
+    let kept = did(only_module(&draft), 0x0600).clone();
+    assert_eq!((kept.length, kept.decode), (Some(2), Decode::Text));
+    assert!(!notes(&draft).contains("0600"), "{}", notes(&draft));
+}
+
+fn assert_no_vin(draft: &Draft) {
+    let shown = format!("{}\n{}", draft.to_toml().unwrap(), notes(draft));
+    assert!(!shown.contains(VIN), "{shown}");
+    assert!(!shown.contains(&VIN[3..]), "{shown}");
+    assert!(!shown.contains(&hex(&VIN.as_bytes()[3..])), "{shown}");
+}
+
+#[test]
+fn the_vin_gives_only_its_manufacturer_code() {
+    let from_did = read("710", "77A", 0xF190, VIN.as_bytes()).to_vec();
+    let mut from_obd = vec![
+        tx("7DF", "09 02"),
+        rx("7E8", &format!("49 02 01 {}", hex(VIN.as_bytes()))),
+    ];
+    from_obd.extend(read("710", "77A", 0xF187, b"A"));
+    for lines in [from_did, from_obd] {
+        let draft = drafted(&lines);
+        let rule = draft.profile.vin.clone().unwrap();
+        assert_eq!(rule.wmi, ["WVW"]);
+        assert_eq!((rule.vds, rule.years), (None, None));
+        let header = draft.header.join("\n");
+        assert!(header.contains("WVW**************"), "{header}");
+        assert_no_vin(&draft);
+    }
+}
+
+#[test]
+fn two_vins_in_one_log_are_an_error() {
+    let mut lines = Vec::new();
+    lines.extend(read("710", "77A", 0xF190, VIN.as_bytes()));
+    lines.extend(read("714", "77E", 0xF190, VIN.as_bytes()));
+    lines.extend(read("746", "7B0", 0xF190, b"WVWZZZ1KZAW000002"));
+    let error = drafted_with(&lines, &options(Some(500_000))).unwrap_err();
+    assert_eq!(
+        error,
+        DraftError::TwoVins {
+            first_line: 2,
+            line: 6
+        }
+    );
+    assert!(!error.to_string().contains("WVW"), "{error}");
+}
+
+#[test]
+fn a_vin_reply_that_holds_no_vin_gives_no_rule() {
+    for data in [&[b'-'; 17][..], &[0xFF; 17], b"not a VIN"] {
+        let draft = drafted(&read("710", "77A", 0xF190, data));
+        assert_eq!(draft.profile.vin, None, "{data:?}");
+        assert!(
+            draft.header.join("\n").contains("no VIN"),
+            "{:?}",
+            draft.header
+        );
+    }
+}
+
+#[test]
+fn no_value_reaches_the_draft() {
+    let serial = b"SN123456789";
+    let mut lines = Vec::new();
+    lines.extend(read("710", "77A", 0xF18C, serial));
+    lines.extend(read("710", "77A", 0x0600, b"CODING"));
+    lines.push(line(r#""dir":"unread","line":"SN123456789""#));
+    let draft = drafted(&lines);
+    let shown = format!("{}\n{}", draft.to_toml().unwrap(), notes(&draft));
+    for value in ["SN123", "CODING", "53 4E", "43 4F"] {
+        assert!(!shown.contains(value), "{value}: {shown}");
+    }
+}
+
+#[test]
+fn frames_a_profile_cant_hold_are_noted_and_skipped() {
+    let mut lines = vec![
+        // 29-bit
+        tx("17FC0076", "22 F1 87"),
+        rx("17FE0076", "62 F1 87 41"),
+        // A TP2.0 channel setup and its reply
+        tx("200", "01 C0 00 10 00 03 01"),
+        rx("201", "00 D0 00 03 40 07 01"),
+    ];
+    lines.extend(read("710", "77A", 0xF187, b"A"));
+    let draft = drafted(&lines);
+    assert_eq!(ids(&draft), [(0x710, 0x77A)]);
+    let notes = notes(&draft);
+    assert!(
+        notes.contains("29-bit") && notes.contains("TP2.0"),
+        "{notes}"
+    );
+}
+
+#[test]
+fn the_bitrate_comes_from_the_log_or_the_options() {
+    let logged = |command: &str, answer: &str| {
+        let mut lines = vec![cmd(command, answer)];
+        lines.extend(read("710", "77A", 0xF187, b"A"));
+        lines
+    };
+    for (command, answer) in [("ATSP6", "OK"), ("ATSP7", "ATSP7 / OK")] {
+        let draft = drafted_with(&logged(command, answer), &options(None)).unwrap();
+        assert_eq!(draft.profile.bitrate, 500_000, "{command}");
+    }
+    let silent = logged("ATL0", "OK");
+    assert_eq!(
+        drafted_with(&silent, &options(None)).unwrap_err(),
+        DraftError::NoBitrate
+    );
+    assert_eq!(
+        drafted_with(&logged("ATSP6", "?"), &options(None)).unwrap_err(),
+        DraftError::NoBitrate
+    );
+    let draft = drafted_with(&silent, &options(Some(250_000))).unwrap();
+    assert_eq!(draft.profile.bitrate, 250_000);
+    assert_eq!(
+        drafted_with(&logged("ATSP6", "OK"), &options(Some(250_000))).unwrap_err(),
+        DraftError::Bitrate {
+            log: 500_000,
+            given: 250_000
+        }
+    );
+    assert!(matches!(
+        drafted_with(&silent, &options(Some(125_000))),
+        Err(DraftError::Profile(ProfileError::Bitrate(125_000)))
+    ));
+}
+
+#[test]
+fn a_log_with_no_request_is_an_error() {
+    for lines in [
+        vec![],
+        vec![cmd("ATSP6", "OK")],
+        vec![rx("77A", "62 F1 87 41"), tx("710", "30 00 00")],
+    ] {
+        assert_eq!(
+            drafted_with(&lines, &options(Some(500_000))).unwrap_err(),
+            DraftError::NoRequests,
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a_name_no_profile_takes_is_an_error() {
+    let mut bad = options(Some(500_000));
+    bad.name = "two\nlines".to_owned();
+    assert!(matches!(
+        drafted_with(&read("710", "77A", 0xF187, b"A"), &bad),
+        Err(DraftError::Profile(ProfileError::ControlName(_)))
+    ));
+}
+
+// The A7's recorded identification replies, asked for one at a time, must give the module IDs
+// and DID lengths of its hand-written profile.
+#[test]
+fn the_a7s_recorded_replies_draft_its_modules_and_did_lengths() {
+    let a7 = Profile::builtin("a7").unwrap();
+    let mut lines = Vec::new();
+    for reply in include_str!("../../obdcracker-profile/tests/data/a7-did-replies.txt").lines() {
+        if reply.starts_with('#') {
+            continue;
+        }
+        let (id, payload) = reply.split_once(' ').unwrap();
+        let reply_id = u32::from_str_radix(id, 16).unwrap();
+        let module = a7
+            .modules
+            .iter()
+            .find(|m| m.response_id == reply_id)
+            .unwrap();
+        lines.push(tx(
+            &format!("{:03X}", module.request_id),
+            &format!("22 {}", &payload[3..8]),
+        ));
+        lines.push(rx(id, payload));
+    }
+    let draft = drafted(&lines);
+
+    let mut expected: Vec<(u32, u32)> = a7
+        .modules
+        .iter()
+        .map(|m| (m.request_id, m.response_id))
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(ids(&draft), expected);
+    let lengths = |module: &Module| {
+        let mut lengths: Vec<(u16, u16)> = module
+            .dids
+            .iter()
+            .filter_map(|d| Some((d.id, d.length?)))
+            .collect();
+        lengths.sort_unstable();
+        lengths
+    };
+    for module in &draft.profile.modules {
+        let builtin = a7
+            .modules
+            .iter()
+            .find(|m| m.request_id == module.request_id)
+            .unwrap();
+        assert_eq!(
+            lengths(module),
+            lengths(builtin),
+            "{:03X}",
+            module.request_id
+        );
+    }
+}
+
+// Requests and replies over the IDs and payloads that pairing turns on.
+fn any_line() -> impl Strategy<Value = String> {
+    let id = prop::sample::select(vec![
+        "123", "200", "6FF", "700", "710", "714", "77A", "77E", "7DF", "7E0", "7E1", "7E8", "7E9",
+        "7FF", "800", "17FC0076",
+    ]);
+    let payload = prop::sample::select(vec![
+        "",
+        "09 02",
+        "10 01",
+        "10 03",
+        "19 02 AF",
+        "22 F1 87",
+        "22 F1 87 F1 89",
+        "22 F1 90",
+        "30 00 00",
+        "3E 00",
+        "49 02 01",
+        "50 01",
+        "50 03",
+        "59 02 AF",
+        "62 F1 87",
+        "62 F1 87 41",
+        "62 F1 90 2D",
+        "7F 10 22",
+        "7F 22 11",
+        "7F 22 31",
+        "7F 22 78",
+    ]);
+    (any::<bool>(), id, payload).prop_map(|(sent, id, payload)| {
+        if sent {
+            tx(id, payload)
+        } else {
+            rx(id, payload)
+        }
+    })
+}
+
+proptest! {
+    // Whatever is paired, the draft is a profile that loads: an ID no profile takes, or one used
+    // twice, is left out and never fails the whole draft.
+    #[test]
+    fn any_session_drafts_a_profile_that_loads(lines in prop::collection::vec(any_line(), 1..40)) {
+        match drafted_with(&lines, &options(Some(500_000))) {
+            Ok(draft) => {
+                let text = draft.to_toml().unwrap();
+                prop_assert_eq!(Profile::from_toml(&text).unwrap(), draft.profile);
+            }
+            Err(e) => prop_assert_eq!(e, DraftError::NoRequests),
+        }
+    }
+}

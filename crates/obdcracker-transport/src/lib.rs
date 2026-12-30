@@ -11,6 +11,8 @@ mod audit;
 pub mod audit_log;
 pub mod diff;
 pub mod discover;
+#[cfg(feature = "serde")]
+pub mod draft;
 mod dry_run;
 pub mod dtc;
 pub mod elm;

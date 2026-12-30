@@ -1,0 +1,491 @@
+//! Drafts a vehicle profile from an audit log, offline: the modules that answered and the DIDs
+//! they gave, to be reviewed before use. The rules are in
+//! [`docs/profiles.md#drafting-a-profile`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/profiles.md#drafting-a-profile).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::ops::RangeInclusive;
+
+use obdcracker_core::obd;
+use obdcracker_core::response::{self, Error as ReplyError, Nrc};
+use obdcracker_core::uds;
+use obdcracker_profile::draft::Draft;
+use obdcracker_profile::{
+    Decode, DidDef, DidSession, Module, Profile, ProfileError, Protocol, VinRule, standard_decode,
+};
+
+use crate::audit_log::{Entry, Record};
+
+const FUNCTIONAL: u32 = 0x7DF;
+// The request IDs ISO 15765-4 pairs with the reply IDs 8 above them.
+const OBD_REPLIES: RangeInclusive<u32> = 0x7E8..=0x7EF;
+const PROFILE_IDS: RangeInclusive<u32> = 0x700..=0x7FF;
+const LAST_OBD_SERVICE: u8 = 0x0A;
+// Where VW TP2.0 channel setups go.
+const TP20_SETUP: u32 = 0x200;
+const BAD_VIN: &str = "a VIN reply that holds no valid VIN was ignored";
+
+/// What the log can't say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Options {
+    /// The profile's name.
+    pub name: String,
+    /// The bus's bitrate, needed unless the log shows an ELM327/STN adapter setting its
+    /// protocol.
+    pub bitrate: Option<u32>,
+}
+
+impl Options {
+    /// A draft of this name, with no bitrate given.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            bitrate: None,
+        }
+    }
+}
+
+/// Why no profile could be drafted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DraftError {
+    /// The log holds no request.
+    NoRequests,
+    /// Neither the log nor [`Options::bitrate`] says the bus's bitrate.
+    NoBitrate,
+    /// [`Options::bitrate`] isn't what the log's adapter was set to.
+    Bitrate {
+        /// The log's.
+        log: u32,
+        /// The one given.
+        given: u32,
+    },
+    /// The log holds two different VINs, so it isn't one car's. The VINs aren't kept.
+    TwoVins {
+        /// The line with the first VIN.
+        first_line: usize,
+        /// The first line with another.
+        line: usize,
+    },
+    /// The draft isn't a valid profile, such as one with a name no profile takes.
+    Profile(ProfileError),
+}
+
+impl fmt::Display for DraftError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoRequests => f.write_str("the log holds no request"),
+            Self::NoBitrate => f.write_str(
+                "the log doesn't say the bus's bitrate (only an ELM327/STN session does), so give \
+                 it: 250000 or 500000",
+            ),
+            Self::Bitrate { log, given } => write!(
+                f,
+                "the log's adapter was set to {log} bit/s, not the {given} given"
+            ),
+            Self::TwoVins { first_line, line } => write!(
+                f,
+                "lines {first_line} and {line} give two different VINs, and a profile is of one \
+                 car: draft from one car's log"
+            ),
+            Self::Profile(e) => write!(f, "the draft isn't a valid profile: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for DraftError {}
+
+/// Drafts a profile from a log's entries ([`crate::audit_log::parse`]). It holds no value the car
+/// gave, and of a VIN only the manufacturer code.
+///
+/// # Errors
+///
+/// [`DraftError`]: the log holds no request, two VINs or no bitrate, or the draft wouldn't be a
+/// valid profile.
+pub fn from_log(entries: &[Entry], options: &Options) -> Result<Draft, DraftError> {
+    let mut log = Log::default();
+    for entry in entries {
+        match &entry.record {
+            Record::Tx { id, payload } => log.request(*id, payload),
+            Record::Rx { id, payload } => log.reply(*id, payload, entry.line)?,
+            Record::Command { command, answer } => log.command(command, answer),
+            _ => {}
+        }
+    }
+    log.draft(options)
+}
+
+// The request replies are matched against.
+struct Request<'a> {
+    id: u32,
+    payload: &'a [u8],
+    // The modules that said response-pending to it.
+    pending: BTreeSet<u32>,
+    // Whether the module may have been in the extended session before this request.
+    was_extended: bool,
+}
+
+// The values one DID was read with.
+struct Samples {
+    length: usize,
+    same_length: bool,
+    printable: bool,
+}
+
+// What one pair of request and reply IDs showed.
+#[derive(Default)]
+struct Seen {
+    uds: bool,
+    unsupported: bool,
+    obd: bool,
+    dids: BTreeMap<u16, Samples>,
+    extended_dids: BTreeSet<u16>,
+    grouped_dids: BTreeSet<u16>,
+}
+
+#[derive(Default)]
+struct Log<'a> {
+    open: Option<Request<'a>>,
+    requested: bool,
+    // Request IDs whose module may be in the extended session.
+    extended: BTreeSet<u32>,
+    pairs: BTreeMap<(u32, u32), Seen>,
+    // The VIN and the line it was first read on.
+    vin: Option<(String, usize)>,
+    protocol_set: bool,
+    // Notes on frames and values the draft ignored, each once.
+    ignored: BTreeSet<&'static str>,
+}
+
+impl<'a> Log<'a> {
+    fn request(&mut self, id: u32, payload: &'a [u8]) {
+        // Flow control, which a backend sends while it receives a reply.
+        if matches!(payload, [0x30, _, _]) {
+            return;
+        }
+        self.requested = true;
+        let was_extended = self.extended.contains(&id);
+        // Unanswered, it may still have switched the module.
+        if matches!(payload, [0x10, 0x03 | 0x83]) {
+            self.extended.insert(id);
+        }
+        self.open = None;
+        if id > 0x7FF {
+            self.ignored
+                .insert("29-bit frames were skipped: a draft holds 11-bit modules only");
+        } else if id == TP20_SETUP {
+            self.ignored
+                .insert("VW TP2.0 frames were skipped: a draft holds no TP2.0 module");
+        } else {
+            self.open = Some(Request {
+                id,
+                payload,
+                pending: BTreeSet::new(),
+                was_extended,
+            });
+        }
+    }
+
+    fn command(&mut self, command: &str, answer: &str) {
+        match command {
+            // A new session of the tool.
+            "ATZ" => {
+                self.open = None;
+                self.extended.clear();
+            }
+            // ISO 15765-4 at 500 kbit/s, the protocols the ELM327 driver uses.
+            "ATSP6" | "ATSP7" => {
+                self.protocol_set |= answer.rsplit(" / ").next() == Some("OK");
+            }
+            _ => {}
+        }
+    }
+
+    fn reply(&mut self, source: u32, reply: &[u8], line: usize) -> Result<(), DraftError> {
+        let Some(open) = self.open.as_mut() else {
+            return Ok(());
+        };
+        let Some(&sid) = open.payload.first() else {
+            return Ok(());
+        };
+        let answered = if open.pending.contains(&source) {
+            response::answers_after_pending(open.payload, reply)
+        } else {
+            response::answers(open.payload, reply)
+        };
+        if !answered {
+            return Ok(());
+        }
+        let request = if open.id != FUNCTIONAL {
+            open.id
+        } else if sid <= LAST_OBD_SERVICE && OBD_REPLIES.contains(&source) {
+            source - 8
+        } else {
+            return Ok(());
+        };
+        let seen = self.pairs.entry((request, source)).or_default();
+        let outcome = response::positive(sid, reply);
+        let refusal = match outcome {
+            Err(ReplyError::Negative(negative)) => Some(negative.nrc),
+            _ => None,
+        };
+        if refusal.is_some_and(Nrc::is_pending) {
+            open.pending.insert(source);
+            return Ok(());
+        }
+        match sid {
+            0x01..=LAST_OBD_SERVICE => seen.obd = true,
+            0x19 | 0x22 if refusal == Some(Nrc::ServiceNotSupported) => seen.unsupported = true,
+            0x19 | 0x22 => seen.uds = true,
+            0x10 if refusal.is_some() && !open.was_extended => {
+                self.extended.remove(&request);
+            }
+            0x10 if reply.starts_with(&[0x50, 0x01]) => {
+                self.extended.remove(&request);
+            }
+            _ => {}
+        }
+        if outcome.is_err() {
+            return Ok(());
+        }
+        let mut vin = None;
+        if let [0x22, high, low] = *open.payload {
+            let did = u16::from_be_bytes([high, low]);
+            if let Ok(data) = uds::decode_did(reply, did) {
+                if did == uds::did::VIN {
+                    match obd::check_vin(data) {
+                        Ok(text) => vin = Some(text),
+                        Err(_) if obd::is_vin_placeholder(data) => {}
+                        Err(_) => {
+                            self.ignored.insert(BAD_VIN);
+                        }
+                    }
+                }
+                if self.extended.contains(&request) {
+                    seen.extended_dids.insert(did);
+                } else {
+                    let printable = uds::decode_text(data).is_ok_and(|text| !text.is_empty());
+                    let samples = seen.dids.entry(did).or_insert(Samples {
+                        length: data.len(),
+                        same_length: true,
+                        printable: true,
+                    });
+                    samples.same_length &= samples.length == data.len();
+                    samples.printable &= printable;
+                }
+            }
+        } else if let [0x22, asked @ ..] = open.payload {
+            let dids = asked.as_chunks::<2>().0;
+            seen.grouped_dids
+                .extend(dids.iter().map(|&did| u16::from_be_bytes(did)));
+        } else if open.payload == obd::vehicle_info(0x02) {
+            match obd::decode_vin(reply) {
+                Ok(text) => vin = Some(text),
+                Err(_) => {
+                    self.ignored.insert(BAD_VIN);
+                }
+            }
+        }
+        if let Some(vin) = vin {
+            match &self.vin {
+                Some((first, first_line)) if first != vin => {
+                    return Err(DraftError::TwoVins {
+                        first_line: *first_line,
+                        line,
+                    });
+                }
+                Some(_) => {}
+                None => self.vin = Some((vin.to_owned(), line)),
+            }
+        }
+        Ok(())
+    }
+
+    fn draft(self, options: &Options) -> Result<Draft, DraftError> {
+        if !self.requested {
+            return Err(DraftError::NoRequests);
+        }
+        let logged = self.protocol_set.then_some(500_000);
+        let bitrate = match (logged, options.bitrate) {
+            (Some(log), Some(given)) if log != given => {
+                return Err(DraftError::Bitrate { log, given });
+            }
+            (log, given) => log.or(given).ok_or(DraftError::NoBitrate)?,
+        };
+        let mut header = vec![
+            "Drafted by obdcracker from an audit log. Review it before use: it holds only what \
+             that log showed."
+                .to_owned(),
+            "A DID's length is the one the log showed: remove it where the length can vary."
+                .to_owned(),
+        ];
+        let mut notes: Vec<String> = self.ignored.into_iter().map(str::to_owned).collect();
+        let vin = self.vin.as_ref().and_then(|(vin, _)| vin.get(..3));
+        header.push(match vin {
+            Some(wmi) => format!("VIN: {wmi}{}", "*".repeat(14)),
+            None => "VIN: no VIN was read, so there is no [vin] table.".to_owned(),
+        });
+        let vin = vin.map(|wmi| VinRule {
+            wmi: vec![wmi.to_owned()],
+            vds: None,
+            years: None,
+        });
+
+        let modules = modules(self.pairs, &mut header, &mut notes);
+        if modules.is_empty() {
+            notes.push("no module is listed".to_owned());
+        }
+        let draft = Draft {
+            profile: Profile {
+                name: options.name.clone(),
+                bitrate,
+                modules,
+                discovery: None,
+                discovery_29bit: None,
+                discovery_tp20: None,
+                vin,
+                gateway_list: None,
+            },
+            header,
+            notes,
+        };
+        // Written once here, so a draft that couldn't be loaded is never returned.
+        draft.to_toml().map_err(DraftError::Profile)?;
+        Ok(draft)
+    }
+}
+
+// A module for each pairing that can be told apart and showed which protocol it speaks.
+fn modules(
+    pairs: BTreeMap<(u32, u32), Seen>,
+    header: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Vec<Module> {
+    // How many pairings use each ID, at either end.
+    let mut uses = BTreeMap::<u32, usize>::new();
+    for &(request, reply) in pairs.keys() {
+        *uses.entry(request).or_default() += 1;
+        *uses.entry(reply).or_default() += 1;
+    }
+    let mut modules = Vec::new();
+    for ((request, reply), seen) in pairs {
+        let pair = format!("{request:03X} answered on {reply:03X}");
+        if uses[&request] > 1 || uses[&reply] > 1 {
+            notes.push(format!(
+                "left out {pair}: one of those IDs is in another pairing too, so which module is \
+                 where isn't known"
+            ));
+            continue;
+        }
+        if [request, reply]
+            .iter()
+            .any(|id| !PROFILE_IDS.contains(id) || *id == FUNCTIONAL)
+        {
+            notes.push(format!("left out {pair}: a profile can't hold those IDs"));
+            continue;
+        }
+        let protocol = if seen.uds {
+            Protocol::Uds
+        } else if seen.unsupported {
+            header.push(format!(
+                "module {request:03X}: kwp2000 is unconfirmed, it answered only \"service not \
+                 supported\" to UDS reads."
+            ));
+            Protocol::Kwp2000
+        } else {
+            let only = if seen.obd {
+                "it answered only OBD-II"
+            } else {
+                "it gave no answer to a UDS read (22 or 19)"
+            };
+            notes.push(format!("left out {pair}: {only}"));
+            continue;
+        };
+        note_dids(notes, request, &seen);
+        modules.push(Module {
+            name: match request {
+                0x7E0 => "engine".to_owned(),
+                0x7E1 => "transmission".to_owned(),
+                _ => format!("module {request:03X}"),
+            },
+            vag_address: None,
+            request_id: request,
+            response_id: reply,
+            protocol,
+            extended_address: None,
+            dids: seen.dids.into_iter().map(did_def).collect(),
+            dtcs: Vec::new(),
+        });
+    }
+    modules
+}
+
+// The DIDs the log shows the module has that the draft doesn't list.
+fn note_dids(notes: &mut Vec<String>, request: u32, seen: &Seen) {
+    let mut note = |dids: Vec<u16>, why: &str| {
+        if !dids.is_empty() {
+            let dids: Vec<String> = dids.iter().map(|did| format!("{did:04X}")).collect();
+            notes.push(format!(
+                "module {request:03X}: left out DID {}, {why}",
+                dids.join(", ")
+            ));
+        }
+    };
+    let unlisted = |did: &u16| !seen.dids.contains_key(did);
+    note(
+        seen.extended_dids
+            .iter()
+            .copied()
+            .filter(unlisted)
+            .collect(),
+        "read only in the extended session",
+    );
+    note(
+        seen.grouped_dids
+            .iter()
+            .copied()
+            .filter(|did| unlisted(did) && !seen.extended_dids.contains(did))
+            .collect(),
+        "asked for only with other DIDs, which gives no lengths",
+    );
+}
+
+fn did_def((id, samples): (u16, Samples)) -> DidDef {
+    DidDef {
+        id,
+        name: did_name(id),
+        decode: standard_decode(id).unwrap_or(if samples.printable {
+            Decode::Text
+        } else {
+            Decode::Hex
+        }),
+        length: u16::try_from(samples.length)
+            .ok()
+            .filter(|_| samples.same_length),
+        session: DidSession::Default,
+    }
+}
+
+// ISO 14229-1's names for the identification DIDs, as the built-in profiles write them.
+fn did_name(id: u16) -> String {
+    let name = match id {
+        0xF187 => "spare part number",
+        0xF188 => "software number",
+        0xF189 => "software version",
+        0xF18A => "system supplier",
+        0xF18B => "manufacture date",
+        0xF18C => "serial number",
+        0xF190 => "VIN",
+        0xF191 => "hardware number",
+        0xF192 => "supplier hardware number",
+        0xF193 => "supplier hardware version",
+        0xF194 => "supplier software number",
+        0xF195 => "supplier software version",
+        0xF197 => "system name",
+        0xF19E => "ODX file",
+        _ => return format!("DID {id:04X}"),
+    };
+    name.to_owned()
+}
