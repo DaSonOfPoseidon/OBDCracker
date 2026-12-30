@@ -26,6 +26,7 @@ manufacturer diagnostics are added as vehicle profiles. The development testbed 
 - **`live`:** poll mode 01 PIDs and profile DIDs again and again into a table and a CSV file, such as engine speed, vehicle speed and coolant temperature while the car runs
 - **`monitor`:** listen to the bus and print each CAN frame heard, with the adapter in silent monitoring so nothing is sent (an ELM327 or STN adapter; `gs_usb` and SocketCAN later)
 - **`--json` and `diff`:** every command can print one JSON document, and `diff` shows what changed between two of them: calibration IDs, CVNs, part numbers, modules, DTCs
+- **`profile draft`:** turn the audit log of a session on a car without a profile into a draft profile to review
 - **`--dry-run` and `--sim`:** see the exact frames before sending, or run against a simulated car
 - **Audit log** of every frame and adapter command in a real diagnostic session
 - **A library first:** the CLI is one consumer of the importable `obdcracker` crate
@@ -99,7 +100,7 @@ The same policy applies to importers: there is no raw-frame escape hatch. See [U
 | | |
 |---|---|
 | [Install](docs/install.md) | One-command install on Windows, macOS and Linux |
-| [Using the CLI](docs/usage.md) | `adapter`, `ports`, `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `live`, `diff`, `update` and their options |
+| [Using the CLI](docs/usage.md) | `adapter`, `ports`, `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `live`, `diff`, `profile draft`, `update` and their options |
 | [Library](docs/library.md) | Importing the `obdcracker` crate |
 | [Safety model](docs/safety.md) | The policy, tiers, backups, dry runs and the audit log |
 | [Adapters](docs/adapters.md) | Supported adapter drivers and links |

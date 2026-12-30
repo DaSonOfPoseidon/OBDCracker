@@ -149,6 +149,33 @@ claim: the list has the address but no request ID for its slot, so each was matc
 CAN ID (#231). Car session 12 (#334) read each module's F197 and F19E at that CAN ID, and they match the module the profile names. The head-up
 display's `82` comes from an Audi bulletin.
 
+## Drafting a profile
+
+[`obdcracker profile draft`](usage.md#profile-draft) (`draft::from_log` in `obdcracker-transport`) writes a profile
+from an audit log. A draft is a starting point to review: it holds only what that log showed.
+
+- **A reply counts only if it answers the last request** logged before it. Flow control frames aren't requests, and
+  `7F <service> 78` (response pending) keeps the request open.
+- **Modules** are the request and reply IDs that answered a UDS read (`22` or `19`). Left out, with a note: an ID used
+  by more than one such pairing (in either role), an ID outside 0x700..0x7FF or 0x7DF, a module that answered only
+  OBD-II, and 29-bit and TP2.0 frames. `7E0` is named `engine` and `7E1` `transmission`, which `fingerprint` looks up;
+  the others are `module XXX` by request ID.
+- **Protocol:** `uds` when a `22` or `19` got a positive reply or a refusal other than `11` (service not supported).
+  `kwp2000` when `11` is all they got, which a comment marks unconfirmed.
+- **DIDs** are those read one at a time and answered. A read of several DIDs shows the module speaks UDS but gives no
+  lengths, so its DIDs aren't listed: a scan with a profile that gives lengths reads in this way, so draft from a
+  session without one. `length` is set only if every sample had it; remove it where the value's length can vary, since
+  a wrong one makes a correct reply read as malformed. A DID is `text` if ISO 14229-1 makes it text or every sample is
+  printable, else `hex`.
+- **Extended session:** a DID read only while its module may have been in it (after `10 03`, until `50 01` or a new
+  session of the tool) is left out with a note, and no draft says `session = "extended"`. Add it by hand once it is
+  known.
+- **VIN:** `[vin]` gets the manufacturer code alone, with no years or descriptor pattern, and a comment shows the rest
+  masked. A log with two different VINs is refused. A VIN read in a request for several DIDs isn't seen.
+- **No values:** no serial number, coding or other data from the car is in the draft. Names come from ISO 14229-1, else
+  `DID XXXX`.
+- **Not drafted:** discovery ranges, the gateway list, VAG addresses, extended addresses and DTC names.
+
 ## Narrowing the policy
 
 `Profile::narrow` narrows a safety policy to the car's modules. Physical requests may then only go to a module's

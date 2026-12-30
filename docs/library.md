@@ -30,6 +30,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### Drafting one from an audit log
+
+With the `serde` feature, `transport::audit_log::parse` reads a log back and `transport::draft::from_log` drafts a
+profile from it, by [the drafting rules](profiles.md#drafting-a-profile). Its `notes` say what was left out.
+
+```rust,no_run
+# #[cfg(feature = "serde")]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use obdcracker::transport::{audit_log, draft};
+
+let log = std::fs::read("camry.jsonl")?;
+let drafted = draft::from_log(&audit_log::parse(&log)?, &draft::Options::new("2014 Camry"))?;
+std::fs::write("camry.toml", drafted.to_toml()?)?;
+# Ok(())
+# }
+# #[cfg(not(feature = "serde"))]
+# fn main() {}
+```
+
 ## Example
 
 ```rust,no_run

@@ -179,6 +179,25 @@ reply), every driver setting that changes how a request is sent (`"dir":"setting
 whole bus. Requests and the flow control frames a backend sends while receiving are logged before they are sent, and the log
 records which link a session used.
 
+The log is JSON Lines, one object a line, each with `ts_ms` (milliseconds since the Unix epoch), `dir` and `link`, and
+these keys for its `dir`:
+
+| `dir` | Keys |
+|---|---|
+| `tx`, `rx`, `tx_frame`, `rx_frame` | `id`, `payload` |
+| `cmd` | `cmd`, `answer` |
+| `unread`, `status` | `line` |
+| `setting` | `name`, `value` |
+| `lost` | `count` |
+| `voltage` | `millivolts` |
+| `heard` | `id` (3 digits for an 11-bit ID, 8 for a 29-bit one), `payload` |
+| `err` | `op`, `error`, and `id` for a send |
+
+An `id` is upper-case hex in at least three digits, and a `payload` upper-case hex bytes separated by single spaces.
+`audit_log::parse` (in `obdcracker-transport`, with its `serde` feature) reads a log back, and refuses a line that isn't
+one of these: an unknown `dir`, a key missing, extra or given twice, or a number or ID spelled another way. The error
+names the line and quotes nothing from it.
+
 ## Known gap: ELM327/STN adapters that echo whole lines
 
 Their serial line has no checksum. On an adapter that echoes each character as it reads it (the OBDLink EX does), the

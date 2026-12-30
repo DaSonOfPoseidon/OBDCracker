@@ -2,7 +2,7 @@
 
 Plug the adapter into the car and turn the ignition on. `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live` send requests only
 through the [safety policy](safety.md), and with a real adapter they append to an audit log. `ports`, `adapter`, `monitor`,
-`update` and `diff` send nothing to the car (`monitor` writes an audit log too, of the frames it heard). `ports`, `update` and `diff` write no audit log; `adapter` writes one only if connecting to
+`update`, `diff` and `profile draft` send nothing to the car (`monitor` writes an audit log too, of the frames it heard). `ports`, `update`, `diff` and `profile draft` write no audit log; `adapter` writes one only if connecting to
 the adapter fails, recording what it sent the adapter and heard back.
 
 ## Connecting
@@ -88,9 +88,9 @@ Two options, each with its own list of commands:
 
 - `--dry-run` works with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `live` and `update`. The car commands print the frames
   they would send and open no adapter; `update` makes the same lookups and prints the command it would run, and installs
-  nothing. `adapter` and `diff` refuse it, and `ports` ignores it.
+  nothing. `adapter`, `diff` and `profile draft` refuse it, and `ports` ignores it.
 - `--sim a7` works with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live`, and runs the command against a simulated A7.
-  `adapter`, `update` and `diff` refuse it with status 2, and `ports` ignores it.
+  `adapter`, `update`, `diff` and `profile draft` refuse it with status 2, and `ports` ignores it.
 
 ## Vehicle profiles (`--profile`)
 
@@ -712,6 +712,30 @@ A DID's, CALID's or ECU name's text is in double quotes (`\"` and `\\` for those
   on your terminal.
 - **`--json diff`** prints the changes in the usual [envelope](json.md#diff), and the exit status above.
 
+## `profile draft`
+
+```sh
+obdcracker scan                                               # on the car, with no --profile
+obdcracker profile draft obdcracker.audit.jsonl > camry.toml  # later, at a desk
+obdcracker --profile camry.toml scan                          # after reading it through
+```
+
+Reads an [audit log](safety.md#audit-log) and prints a [vehicle profile](profiles.md#file-format) drafted from it on
+stdout: the modules that answered, the DIDs they gave and their lengths, the bitrate and the VIN's manufacturer code. It
+holds no other value the car gave. What was left out, and why, is on stderr. [The rules](profiles.md#drafting-a-profile)
+say what a draft takes from a log; read it through before using it.
+
+- `--name <NAME>`: the profile's name (default `draft`).
+- `--bus-bitrate <BIT/S>`: the bus's bitrate, 250000 or 500000. Only a log of an ELM327/STN session says it, so give it
+  for a `gs_usb`, SocketCAN or `--sim` log. One that differs from what the log's adapter was set to is an error.
+
+It opens no adapter and writes no audit log, so every flag that picks an adapter, a profile or the log (and `--dry-run`
+and `--json`) is refused with status 2. A log that can't be read, is over 256 MiB, has a line the audit log doesn't write
+(the error gives the line's number), holds no request or two different VINs is an error (status 1, nothing on stdout).
+
+The default log, `obdcracker.audit.jsonl`, is appended to by every session in that directory: give each car its own
+(`--audit-log camry.jsonl`), since one profile is of one car.
+
 ## JSON output (`--json`)
 
 ```sh
@@ -721,7 +745,7 @@ obdcracker --sim a7 --json vin
 
 `--json` goes before the command, like the other flags. It works with `vin`, `fingerprint`, `scan`, `sweep`,
 `read-dids`, `dtc`, `adapter` and `ports`, and prints the changes [`diff`](#diff) finds. It is refused with `--dry-run`,
-`live` and `update` (status 2). stdout holds only the document, and the exit status is the one the text output would give. The fields and their forms are in
+`live`, `update` and `profile draft` (status 2). stdout holds only the document, and the exit status is the one the text output would give. The fields and their forms are in
 [JSON output](json.md).
 
 ## `update`
