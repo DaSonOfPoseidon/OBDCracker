@@ -65,6 +65,7 @@ fn policy() -> Policy {
         .narrowed_to(&[ModuleIds {
             request: 0x710,
             reply: 0x77A,
+            address: None,
         }])
         .unwrap()
 }

@@ -1382,3 +1382,35 @@ fn a_leftover_reply_past_the_limit_cannot_answer_the_next_request() {
             .any(|line| line == "7E8 03 62 F1 87"),
     );
 }
+
+// ---- #112: no flow control or frame carries an address byte yet
+
+#[test]
+fn a_sub_addressed_request_is_refused_with_nothing_written_or_filtered() {
+    let policy = Policy::read_only()
+        .narrowed_to(&[obdcracker_safety::ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: Some(0x0F),
+        }])
+        .unwrap();
+    let mut can = raw(Fake::default());
+    for payload in [
+        &[0x22, 0xF1, 0x87][..],
+        &[0x22, 0xF1, 0x87, 0xF1, 0x89, 0xF1, 0x90],
+    ] {
+        let request = policy
+            .approve(
+                Protocol::Uds,
+                Target::physical_extended(0x750, 0x0F),
+                payload,
+            )
+            .unwrap();
+        let refused = can.send(&request);
+        assert!(
+            matches!(&refused, Err(Error::Adapter(why)) if why.contains("sub-addressed")),
+            "{refused:?}"
+        );
+    }
+    assert!(can.port.log.is_empty(), "{:?}", can.port.log);
+}

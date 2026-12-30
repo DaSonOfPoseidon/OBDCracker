@@ -713,16 +713,19 @@ fn a_discovery_range_lists_each_candidate_and_its_reply_id() {
         [
             ModuleIds {
                 request: 0x70E,
-                reply: 0x778
+                reply: 0x778,
+                address: None,
             },
             ModuleIds {
                 request: 0x70F,
-                reply: 0x779
+                reply: 0x779,
+                address: None,
             },
             // A listed module may be a candidate too, with its own reply ID.
             ModuleIds {
                 request: 0x710,
-                reply: 0x77A
+                reply: 0x77A,
+                address: None,
             },
         ]
     );
@@ -970,6 +973,7 @@ fn wide_candidates_skip_every_known_request_and_reply_id() {
     let found = [ModuleIds {
         request: 0x705,
         reply: 0x76F,
+        address: None,
     }];
     let wide = profile.wide_candidates(&found);
     let requests: Vec<u32> = wide.iter().map(|c| c.request).collect();
@@ -1003,6 +1007,7 @@ fn a_wide_discovery_policy_allows_wide_candidates_and_what_was_found() {
     let found = [ModuleIds {
         request: 0x705,
         reply: 0x76F,
+        address: None,
     }];
     let mut extra = found.to_vec();
     extra.extend(profile.wide_candidates(&found));
@@ -1045,6 +1050,7 @@ fn recheck_candidates_are_the_silent_first_pass_ids_whose_reply_the_wide_pass_wo
     let found = [ModuleIds {
         request: 0x705,
         reply: 0x76F,
+        address: None,
     }];
     let recheck = profile.recheck_candidates(&found);
     let wide = profile.wide_candidates(&found);
@@ -1059,7 +1065,8 @@ fn recheck_candidates_are_the_silent_first_pass_ids_whose_reply_the_wide_pass_wo
     // 0x709's reply, 0x773, is where VW's MQB MMI answers.
     assert!(recheck.contains(&ModuleIds {
         request: 0x709,
-        reply: 0x773
+        reply: 0x773,
+        address: None,
     }));
     // The module found answers on 0x76F, so the wide pass skips it and there's nothing to recheck.
     assert!(!recheck.iter().any(|c| c.request == 0x705));
@@ -1087,7 +1094,8 @@ fn a_module_listed_in_the_wide_range_keeps_the_first_pass_off_its_request_id() {
     let wide = profile.wide_candidates(&[]);
     assert!(wide.contains(&ModuleIds {
         request: 0x773,
-        reply: 0x7DD
+        reply: 0x7DD,
+        address: None,
     }));
     profile.narrow_for_discovery(Policy::read_only()).unwrap();
 }
@@ -1184,6 +1192,7 @@ fn a_29_bit_discovery_range_lists_each_candidate_and_its_reply_id() {
         [0x17FC_0000, 0x17FC_0001, 0x17FC_0002].map(|request| ModuleIds {
             request,
             reply: request + 0x2_0000,
+            address: None,
         })
     );
     assert_eq!(profile.candidates(), Vec::<ModuleIds>::new());
@@ -1250,6 +1259,7 @@ fn the_a7_profile_has_a_29_bit_discovery_range_over_vags_ids() {
         ModuleIds {
             request: 0x17FC_005F,
             reply: 0x17FE_005F,
+            address: None,
         }
     );
 }

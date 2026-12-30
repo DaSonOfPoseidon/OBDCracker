@@ -122,11 +122,16 @@ impl ReplyWindow {
     ///
     /// # Errors
     ///
-    /// [`Rejection::WrongTarget`] for a TP2.0 request: TP2.0 acknowledges its own frames and has
-    /// no ISO-TP flow control.
+    /// [`Rejection::WrongTarget`] for a TP2.0 request (TP2.0 acknowledges its own frames and has
+    /// no ISO-TP flow control) and for a [`Target::PhysicalExtended`] one, which windows don't
+    /// handle yet.
     pub fn open(request: &Approved) -> Result<Self, Rejection> {
         let sources = match request.target() {
-            Target::Tp20Setup(_) | Target::Tp20Channel(_) => return Err(Rejection::WrongTarget),
+            // A sub-addressed module's flow control needs its address byte, which a window
+            // doesn't give it yet (#112).
+            Target::Tp20Setup(_) | Target::Tp20Channel(_) | Target::PhysicalExtended { .. } => {
+                return Err(Rejection::WrongTarget);
+            }
             Target::ObdFunctional => Sources::Broadcast,
             target @ (Target::Physical(_) | Target::Physical29(_)) => match request.reply_id() {
                 Some(reply) => Sources::Module {

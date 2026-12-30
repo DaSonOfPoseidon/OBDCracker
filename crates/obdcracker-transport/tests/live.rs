@@ -339,6 +339,7 @@ mod building {
             .narrowed_to(&[ModuleIds {
                 request: 0x710,
                 reply: 0x77A,
+                address: None,
             }])
             .unwrap();
         assert_eq!(

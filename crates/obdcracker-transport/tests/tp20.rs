@@ -143,6 +143,7 @@ fn a_disconnect_the_module_ignores_or_the_policy_refuses_is_reported() {
         .narrowed_to(&[ModuleIds {
             request: 0x710,
             reply: 0x77A,
+            address: None,
         }])
         .unwrap();
     let found = probe(&mut car, &policy, &[0x09, 0x5F], TIMING).unwrap();

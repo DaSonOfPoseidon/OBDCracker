@@ -1051,6 +1051,7 @@ fn wide_discovery_finds_a_module_past_the_first_range() {
             .map(|f| ModuleIds {
                 request: f.request_id,
                 reply: f.response_id,
+                address: None,
             })
             .collect()
     };
@@ -1058,7 +1059,8 @@ fn wide_discovery_finds_a_module_past_the_first_range() {
         ids(&found),
         [ModuleIds {
             request: 0x710,
-            reply: 0x77A
+            reply: 0x77A,
+            address: None,
         }]
     );
     let known = ids(&found);
@@ -1071,7 +1073,8 @@ fn wide_discovery_finds_a_module_past_the_first_range() {
         ids(&more),
         [ModuleIds {
             request: 0x773,
-            reply: 0x7DD
+            reply: 0x7DD,
+            address: None,
         }]
     );
     let sent: Vec<u32> = bus.sent().iter().map(|r| r.target().can_id()).collect();
@@ -1434,4 +1437,30 @@ fn a_scan_reads_each_listed_dtcs_detail_from_the_sim() {
             ),
         ]
     );
+}
+
+#[test]
+fn a_sub_addressed_request_is_refused_and_not_recorded() {
+    // The instruments' IDs, so a sim that ignored the address byte would answer.
+    let request = Policy::read_only()
+        .narrowed_to(&[obdcracker_safety::ModuleIds {
+            request: 0x714,
+            reply: 0x77E,
+            address: Some(0x2A),
+        }])
+        .unwrap()
+        .approve(
+            Protocol::Uds,
+            Target::physical_extended(0x714, 0x2A),
+            &uds::read_did(0xF187),
+        )
+        .unwrap();
+    let mut bus = a7();
+    let refused = bus.send(&request);
+    assert!(
+        matches!(&refused, Err(Error::Adapter(why)) if why.contains("sub-addressed")),
+        "{refused:?}"
+    );
+    assert_eq!(bus.sent(), []);
+    assert_eq!(bus.recv(TIMEOUT), Err(Error::Timeout));
 }

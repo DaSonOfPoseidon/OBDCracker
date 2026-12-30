@@ -125,7 +125,8 @@ pub fn discover_with<T: Transport + ?Sized>(
 /// `policy` must be narrowed to the candidates (as `Profile::narrow_for_discovery` does), so
 /// each request goes only to a candidate's request ID and carries its reply ID, which the
 /// adapter then listens for alone. Every request is approved before the first is sent: a
-/// candidate the policy refuses, or gives another reply ID, stops discovery with nothing sent.
+/// candidate the policy refuses, or gives another reply ID, or one with an extended address
+/// (not looked for yet), stops discovery with nothing sent.
 /// A timeout only means nothing is there; an adapter error stops discovery.
 pub fn discover<T: Transport + ?Sized>(
     transport: &mut T,
@@ -147,6 +148,10 @@ fn discover_watching<T: Transport + ?Sized>(
     let requests = candidates
         .iter()
         .map(|candidate| {
+            // `Found` has no address byte, so a module behind one would be listed as a plain one.
+            if candidate.address.is_some() {
+                return Err(FingerprintError::Rejected(Rejection::WrongTarget));
+            }
             let request = policy
                 .approve(
                     Protocol::Uds,

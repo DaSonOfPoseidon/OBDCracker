@@ -544,6 +544,7 @@ impl<P: CanPort> RawCan<P> {
 impl<P: CanPort> Transport for RawCan<P> {
     fn send(&mut self, request: &Approved) -> Result<(), Error> {
         self.check()?;
+        crate::refuse_sub_address(request)?;
         let target = request.target();
         if request.protocol() == Protocol::Tp20Channel
             || matches!(target, Target::Tp20Setup(_) | Target::Tp20Channel(_))
@@ -645,7 +646,14 @@ fn filters_for(request: &Approved) -> Vec<Filter> {
             mask: OBD_REPLY_MASK,
             extended: false,
         },
-        (_, Some(reply)) => Filter {
+        (
+            Target::Physical(_)
+            | Target::Physical29(_)
+            | Target::PhysicalExtended { .. }
+            | Target::Tp20Setup(_)
+            | Target::Tp20Channel(_),
+            Some(reply),
+        ) => Filter {
             id: reply,
             mask: if target.is_29_bit() {
                 MASK_29_BIT
@@ -654,12 +662,26 @@ fn filters_for(request: &Approved) -> Vec<Filter> {
             },
             extended: target.is_29_bit(),
         },
-        (_, None) if target.is_29_bit() => Filter {
+        (
+            Target::Physical(_)
+            | Target::Physical29(_)
+            | Target::PhysicalExtended { .. }
+            | Target::Tp20Setup(_)
+            | Target::Tp20Channel(_),
+            None,
+        ) if target.is_29_bit() => Filter {
             id: 0,
             mask: 0,
             extended: true,
         },
-        (_, None) => Filter {
+        (
+            Target::Physical(_)
+            | Target::Physical29(_)
+            | Target::PhysicalExtended { .. }
+            | Target::Tp20Setup(_)
+            | Target::Tp20Channel(_),
+            None,
+        ) => Filter {
             id: DIAGNOSTIC_BASE,
             mask: DIAGNOSTIC_MASK,
             extended: false,

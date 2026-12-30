@@ -35,12 +35,36 @@ fn gateway() -> ReplyWindow {
         .narrowed_to(&[ModuleIds {
             request: 0x710,
             reply: 0x77A,
+            address: None,
         }])
         .unwrap();
     let approved = policy
         .approve(Protocol::Uds, Target::Physical(0x710), &UDS_REQUEST)
         .unwrap();
     ReplyWindow::open(&approved).unwrap()
+}
+
+// Its flow control would need the address byte, which no window gives it yet.
+#[test]
+fn a_sub_addressed_module_gets_no_window() {
+    let policy = Policy::read_only()
+        .narrowed_to(&[ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: Some(0x2A),
+        }])
+        .unwrap();
+    let approved = policy
+        .approve(
+            Protocol::Uds,
+            Target::physical_extended(0x750, 0x2A),
+            &UDS_REQUEST,
+        )
+        .unwrap();
+    assert_eq!(
+        ReplyWindow::open(&approved).err(),
+        Some(Rejection::WrongTarget)
+    );
 }
 
 // A physical ID outside the OBD-II range with no profile, so the reply ID isn't known.

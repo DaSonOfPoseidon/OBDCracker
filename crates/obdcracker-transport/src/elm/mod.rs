@@ -1533,9 +1533,13 @@ impl<L: Link> Elm<L> {
             (Some(reply), _) => can_id_text(reply, bits29),
             (None, Target::ObdFunctional) => OBD_FILTER.to_owned(),
             // A TP2.0 frame always knows its reply ID.
-            (None, Target::Physical(_) | Target::Tp20Setup(_) | Target::Tp20Channel(_)) => {
-                WIDE_FILTER.to_owned()
-            }
+            (
+                None,
+                Target::Physical(_)
+                | Target::PhysicalExtended { .. }
+                | Target::Tp20Setup(_)
+                | Target::Tp20Channel(_),
+            ) => WIDE_FILTER.to_owned(),
             (None, Target::Physical29(id)) if id >> 16 == 0x18DA => ISO_29_BIT_FILTER.to_owned(),
             (None, Target::Physical29(_)) => VAG_29_BIT_FILTER.to_owned(),
         };
@@ -1758,6 +1762,7 @@ fn answered_after_ack(request: &Approved) -> bool {
 
 impl<L: Link> Transport for Elm<L> {
     fn send(&mut self, request: &Approved) -> Result<(), Error> {
+        crate::refuse_sub_address(request)?;
         let payload = request.payload();
         // A TP2.0 channel frame goes out as it is, with CAN auto formatting off.
         let raw = request.protocol() == Protocol::Tp20Channel;

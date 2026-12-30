@@ -575,7 +575,11 @@ fn candidates(commands: Vec<Command>, notes: &mut Vec<String>) -> Vec<Candidate>
             }
         };
         // The safety policy says which pairs a profile may address.
-        let ids = ModuleIds { request, reply };
+        let ids = ModuleIds {
+            request,
+            reply,
+            address: None,
+        };
         if request > LAST_11_BIT
             || reply > LAST_11_BIT
             || Policy::read_only().narrowed_to(&[ids]).is_err()

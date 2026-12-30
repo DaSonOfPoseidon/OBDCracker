@@ -746,6 +746,7 @@ impl Profile {
             let pair = ModuleIds {
                 request,
                 reply: request.saturating_add(discovery.reply_offset),
+                address: None,
             };
             // The broadcast ID counts as answered on, though that pair is never asked, so that a
             // range may pass over it.
@@ -787,6 +788,7 @@ impl Profile {
             .map(|request| ModuleIds {
                 request,
                 reply: request.saturating_add(reply_offset),
+                address: None,
             })
             .filter(|candidate| {
                 DIAGNOSTIC_IDS.contains(&candidate.reply)
@@ -829,6 +831,7 @@ impl Profile {
             .map(|request| ModuleIds {
                 request,
                 reply: request.saturating_add(discovery.reply_offset),
+                address: None,
             })
             .collect()
     }
@@ -857,6 +860,7 @@ impl Profile {
             .map(|module| ModuleIds {
                 request: module.request_id,
                 reply: module.response_id,
+                address: None,
             })
             .collect()
     }
@@ -1010,6 +1014,7 @@ impl Profile {
             let candidate = ModuleIds {
                 request,
                 reply: request.saturating_add(reply_offset),
+                address: None,
             };
             Policy::read_only()
                 .narrowed_to(&[candidate])
