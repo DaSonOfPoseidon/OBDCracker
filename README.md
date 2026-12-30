@@ -8,12 +8,13 @@
 
 OBDCracker talks to a car's diagnostic bus through the OBD2 port using an off-the-shelf adapter. It works with any
 adapter, any OS (macOS, Windows, Linux) and any manufacturer. OBD-II is the baseline every car shares, and
-manufacturer diagnostics are added as vehicle profiles. The development testbed is a 2014 Audi A7 3.0 TDI (C7).
+manufacturer diagnostics are added as vehicle profiles. The test cars are a 2014 Toyota Camry and a
+2024 Toyota Venza.
 
 > [!NOTE]
-> **Status: early.** The ELM327/STN driver works over USB serial and Wi-Fi (TCP), and has run three read-only sessions
-> on the 2014 A7 over USB (OBDLink EX): fingerprinting, and a scan of the modules behind its gateway. Only read-only
-> requests are allowed.
+> **Status: early.** The ELM327/STN driver works over USB serial and Wi-Fi (TCP), and has run read-only sessions
+> on a 2014 Audi A7 (since sold) over USB (OBDLink EX), including fingerprinting and a scan of the modules behind its
+> gateway. It hasn't run on the Toyotas yet. Only read-only requests are allowed.
 
 ## Features
 
