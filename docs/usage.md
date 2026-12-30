@@ -2,8 +2,9 @@
 
 Plug the adapter into the car and turn the ignition on. `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live` send requests only
 through the [safety policy](safety.md), and with a real adapter they append to an audit log. `ports`, `adapter`, `monitor`,
-`update`, `diff` and `profile draft` send nothing to the car (`monitor` writes an audit log too, of the frames it heard). `ports`, `update`, `diff` and `profile draft` write no audit log; `adapter` writes one only if connecting to
-the adapter fails, recording what it sent the adapter and heard back.
+`update`, `diff`, `profile draft` and `profile import-obdb` send nothing to the car (`monitor` writes an audit log too,
+of the frames it heard). `ports`, `update`, `diff` and the two `profile` commands write no audit log; `adapter` writes
+one only if connecting to the adapter fails, recording what it sent the adapter and heard back.
 
 ## Connecting
 
@@ -88,9 +89,9 @@ Two options, each with its own list of commands:
 
 - `--dry-run` works with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `live` and `update`. The car commands print the frames
   they would send and open no adapter; `update` makes the same lookups and prints the command it would run, and installs
-  nothing. `adapter`, `diff` and `profile draft` refuse it, and `ports` ignores it.
+  nothing. `adapter`, `diff` and the `profile` commands refuse it, and `ports` ignores it.
 - `--sim a7` works with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live`, and runs the command against a simulated A7.
-  `adapter`, `update`, `diff` and `profile draft` refuse it with status 2, and `ports` ignores it.
+  `adapter`, `update`, `diff` and the `profile` commands refuse it with status 2, and `ports` ignores it.
 
 ## Vehicle profiles (`--profile`)
 
@@ -741,6 +742,26 @@ and `--json`) is refused with status 2. A log that can't be read, is over 256 Mi
 The default log, `obdcracker.audit.jsonl`, is appended to by every session in that directory: give each car its own
 (`--audit-log camry.jsonl`), since one profile is of one car.
 
+## `profile import-obdb`
+
+```sh
+obdcracker profile import-obdb default.json --year 2024 --bus-bitrate 500000 > venza.toml
+obdcracker --dry-run --profile venza.toml scan                # after reading it through
+```
+
+Reads an [OBDb](https://github.com/OBDb) signalset you downloaded (`signalsets/v3/default.json` of your model's repo)
+and prints a [vehicle profile](profiles.md#file-format) drafted from it on stdout: the modules the model year's commands
+go to, and their DIDs. What was left out, and why, is on stderr. [The rules](profiles.md#importing-an-obdb-signalset)
+say what a draft takes from the file; read it through before using it, since none of it was read from your car. OBDb's
+data is CC BY-SA 4.0: the draft's header credits it, and names the file.
+
+- `--year <YEAR>`: the car's model year.
+- `--bus-bitrate <BIT/S>`: the bus's bitrate, 250000 or 500000. The file doesn't give one.
+
+It opens no adapter and writes no audit log, and refuses the same flags as [`profile draft`](#profile-draft). A file
+that can't be read, is over 4 MiB, is refused by the rules or has no command for the year is an error (status 1,
+nothing on stdout).
+
 ## JSON output (`--json`)
 
 ```sh
@@ -750,7 +771,8 @@ obdcracker --sim a7 --json vin
 
 `--json` goes before the command, like the other flags. It works with `vin`, `fingerprint`, `scan`, `sweep`,
 `read-dids`, `dtc`, `adapter` and `ports`, and prints the changes [`diff`](#diff) finds. It is refused with `--dry-run`,
-`live`, `update` and `profile draft` (status 2). stdout holds only the document, and the exit status is the one the text output would give. The fields and their forms are in
+`live`, `update` and the `profile` commands (status 2). stdout holds only the document, and the exit status is the one
+the text output would give. The fields and their forms are in
 [JSON output](json.md).
 
 ## `update`

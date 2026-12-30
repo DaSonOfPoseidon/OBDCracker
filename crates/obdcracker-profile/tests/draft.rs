@@ -12,6 +12,7 @@ fn draft_of(profile: Profile) -> Draft {
         profile,
         header: Vec::new(),
         notes: Vec::new(),
+        comments: std::collections::BTreeMap::new(),
     }
 }
 

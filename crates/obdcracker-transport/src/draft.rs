@@ -390,6 +390,7 @@ impl<'a> Log<'a> {
             },
             header,
             notes,
+            comments: BTreeMap::new(),
         };
         // Written once here, so a draft that couldn't be loaded is never returned.
         draft.to_toml().map_err(DraftError::Profile)?;

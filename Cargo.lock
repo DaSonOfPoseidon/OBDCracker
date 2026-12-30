@@ -575,6 +575,7 @@ dependencies = [
  "obdcracker-safety",
  "proptest",
  "serde",
+ "serde_json",
  "toml",
 ]
 
