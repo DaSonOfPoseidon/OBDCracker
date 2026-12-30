@@ -451,7 +451,7 @@ pub enum ProfileError {
     DiscoveryRange,
     /// The 29-bit discovery range holds more than [`Discovery29::MAX_IDS`] request IDs.
     Discovery29TooLong,
-    /// The discovery range doesn't fit the modules: a candidate's request ID is a reply ID, is
+    /// The discovery range doesn't fit the modules: an ID it would ask is a reply ID, is
     /// outside 0x700..=0x7FF, or is a module's request ID with another reply ID, and so on.
     Discovery(NarrowingError),
     /// The wide discovery range is empty, or isn't within the discovery range's reply IDs (the
@@ -1036,10 +1036,11 @@ impl Profile {
         // Check every pair, not only what `candidates` keeps. A reply ID that is a listed module's
         // request ID is allowed: that is a module found past the range, then listed.
         let pairs = self.discovery_pairs(discovery);
+        let asks_nothing = !pairs.iter().any(|&pair| self.is_candidate(pair));
         for &pair in &pairs {
             let request = pair.request;
             // A pair answered on the broadcast ID is left out, but not if nothing else is asked.
-            if pair.reply != OBD_FUNCTIONAL_ID || pairs.len() == 1 {
+            if pair.reply != OBD_FUNCTIONAL_ID || asks_nothing {
                 Policy::read_only()
                     .narrowed_to(&[pair])
                     .map_err(ProfileError::Discovery)?;

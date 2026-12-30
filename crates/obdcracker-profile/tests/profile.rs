@@ -793,6 +793,8 @@ fn rejects_a_discovery_range_that_would_send_on_a_reply_id() {
         // Its one ID, or both, would be answered on the broadcast ID or are it.
         (0x7D7, 0x7D7, 0x08),
         (0x7DE, 0x7DF, 0x01),
+        // The same, beside one answered on the engine's request ID: nothing is left to ask.
+        (0x7D7, 0x7D8, 0x08),
         // Each ID its own reply ID.
         (0x700, 0x707, 0x00),
         // The OBD-II reply IDs.
