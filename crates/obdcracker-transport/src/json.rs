@@ -426,8 +426,7 @@ pub mod did_list {
     }
 }
 
-// A decoded PID's value: a finite number, so the document never holds a NaN or infinity that JSON
-// writes as `null` and can't read back.
+// A reply's extended-address byte, left out of the document when there is none.
 pub(crate) mod optional_byte {
     use super::{Byte, Deserialize, Deserializer, Serialize, Serializer};
 
@@ -451,6 +450,8 @@ pub(crate) mod optional_byte {
     }
 }
 
+// A decoded PID's value: a finite number, so the document never holds a NaN or infinity that JSON
+// writes as `null` and can't read back.
 pub(crate) mod finite {
     use super::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 

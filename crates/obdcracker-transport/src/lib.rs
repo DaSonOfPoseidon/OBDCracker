@@ -173,7 +173,9 @@ impl std::error::Error for Error {}
 
 /// A connection to the bus through one adapter.
 pub trait Transport {
-    /// Sends one approved request. Unapproved bytes can't be passed in.
+    /// Sends one approved request. Unapproved bytes can't be passed in. A target's extended
+    /// address ([`obdcracker_safety::Target::extended_address`]) goes first in every frame's data:
+    /// a transport that can't put it there must refuse the request, writing nothing.
     fn send(&mut self, request: &Approved) -> Result<(), Error>;
     /// Waits up to `timeout` for the next reply.
     fn recv(&mut self, timeout: Duration) -> Result<Response, Error>;

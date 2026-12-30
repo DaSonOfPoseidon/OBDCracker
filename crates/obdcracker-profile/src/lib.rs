@@ -228,7 +228,8 @@ pub struct Module {
     pub response_id: u32,
     /// The diagnostic protocol the module speaks.
     pub protocol: Protocol,
-    /// The sub-address byte for ISO-TP extended addressing, if the module uses it.
+    /// The sub-address byte for ISO-TP extended addressing, if the module uses it. Not 0x01 to
+    /// 0x07, which [`Profile::validate`] refuses.
     pub extended_address: Option<u8>,
     /// The data identifiers this module can read beyond the standard ones.
     #[serde(rename = "did", default)]
