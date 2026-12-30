@@ -146,6 +146,30 @@ struct Seen {
     dids: BTreeMap<u16, Samples>,
     extended_dids: BTreeSet<u16>,
     grouped_dids: BTreeSet<u16>,
+    // Text DIDs of ISO 14229-1 answered with something else.
+    malformed_dids: BTreeSet<u16>,
+}
+
+impl Seen {
+    // Counts one value of a DID. A VIN is checked before.
+    fn sample(&mut self, did: u16, data: &[u8], extended: bool) {
+        let text = uds::decode_text(data);
+        if did != uds::did::VIN && standard_decode(did) == Some(Decode::Text) && text.is_err() {
+            self.malformed_dids.insert(did);
+            return;
+        }
+        if extended {
+            self.extended_dids.insert(did);
+            return;
+        }
+        let samples = self.dids.entry(did).or_insert(Samples {
+            length: data.len(),
+            same_length: true,
+            printable: true,
+        });
+        samples.same_length &= samples.length == data.len();
+        samples.printable &= text.is_ok_and(|text| !text.is_empty());
+    }
 }
 
 #[derive(Default)]
@@ -217,7 +241,12 @@ impl<'a> Log<'a> {
         let Some(open) = self.open.as_mut() else {
             return Ok(());
         };
-        if let Some(last) = self.extended.get_mut(&open.id) {
+        let asked = if open.id == FUNCTIONAL && OBD_REPLIES.contains(&source) {
+            source - 8
+        } else {
+            open.id
+        };
+        if let Some(last) = self.extended.get_mut(&asked) {
             *last = entry.ts_ms;
         }
         let Some(&sid) = open.payload.first() else {
@@ -277,18 +306,7 @@ impl<'a> Log<'a> {
                         }
                     }
                 }
-                if self.extended.contains_key(&request) {
-                    seen.extended_dids.insert(did);
-                } else {
-                    let printable = uds::decode_text(data).is_ok_and(|text| !text.is_empty());
-                    let samples = seen.dids.entry(did).or_insert(Samples {
-                        length: data.len(),
-                        same_length: true,
-                        printable: true,
-                    });
-                    samples.same_length &= samples.length == data.len();
-                    samples.printable &= printable;
-                }
+                seen.sample(did, data, self.extended.contains_key(&request));
             } else if did == uds::did::VIN {
                 self.ignored.insert(BAD_VIN);
             }
@@ -444,8 +462,8 @@ fn modules(
     modules
 }
 
-// The DIDs the draft doesn't list: read only in the extended session, or asked for only in reads of
-// several, whose replies may have left some out.
+// The DIDs the draft doesn't list: read only in the extended session, asked for only in reads of
+// several (whose replies may have left some out), or answered with a malformed value.
 fn note_dids(notes: &mut Vec<String>, request: u32, seen: &Seen) {
     let mut note = |dids: Vec<u16>, why: &str| {
         if !dids.is_empty() {
@@ -470,9 +488,21 @@ fn note_dids(notes: &mut Vec<String>, request: u32, seen: &Seen) {
         seen.grouped_dids
             .iter()
             .copied()
-            .filter(|did| unlisted(did) && !seen.extended_dids.contains(did))
+            .filter(|did| {
+                unlisted(did)
+                    && !seen.extended_dids.contains(did)
+                    && !seen.malformed_dids.contains(did)
+            })
             .collect(),
         "asked for only with other DIDs, which gives no lengths",
+    );
+    note(
+        seen.malformed_dids
+            .iter()
+            .copied()
+            .filter(|did| unlisted(did) && !seen.extended_dids.contains(did))
+            .collect(),
+        "answered with something other than the text ISO 14229-1 says it holds",
     );
 }
 

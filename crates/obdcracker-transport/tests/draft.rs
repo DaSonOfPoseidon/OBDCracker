@@ -268,8 +268,8 @@ fn a_did_gets_a_length_only_when_every_sample_agrees() {
 #[test]
 fn a_did_is_text_when_the_standard_says_so_or_every_sample_prints() {
     let mut lines = Vec::new();
-    // Text by the standard, whatever this car sent.
-    lines.extend(read("710", "77A", 0xF187, &[0, 1]));
+    // Text by the standard, though this car has no value set.
+    lines.extend(read("710", "77A", 0xF187, &[0, 0]));
     lines.extend(read("710", "77A", 0xF190, &[b'-'; 17]));
     lines.extend(read("710", "77A", 0x0600, b"AB \0"));
     lines.extend(read("710", "77A", 0x0601, b"AB"));
@@ -402,6 +402,18 @@ fn only_a_quiet_module_has_left_the_extended_session() {
     ];
     assert_eq!(listed_after_quiet(&slow, 30_999), [0x0600]);
     assert_eq!(listed_after_quiet(&slow, 31_000), [0x0600, 0x0601]);
+    // So does its answer to a broadcast.
+    let broadcast = [
+        tx("7E0", "10 03"),
+        rx("7E8", "50 03"),
+        at(1_000, &tx("7DF", "01 00")),
+        at(5_000, &rx("7E8", "41 00 00 00 00 01")),
+    ];
+    for (time, expected) in [(15_000, &[][..]), (15_001, &[0x0601])] {
+        let mut lines = broadcast.to_vec();
+        lines.extend(read("7E0", "7E8", 0x0601, &[1]).map(|line| at(time, &line)));
+        assert_eq!(listed(&drafted(&lines)), expected, "{time}");
+    }
     // A clock set back shows no quiet time.
     let ahead = [at(50_000, &request), at(50_000, &reply)];
     assert_eq!(listed_after_quiet(&ahead, 1), [0x0600]);
@@ -496,6 +508,32 @@ fn a_malformed_vin_gives_no_length() {
         lines.extend(read("7E0", "7E8", 0xF190, &[0xFF]));
         assert_eq!(did(only_module(&drafted(&lines)), 0xF190).length, Some(17));
     }
+}
+
+#[test]
+fn a_standard_text_did_that_isnt_text_gives_no_length() {
+    for id in [0xF187, 0xF189, 0xF197] {
+        let bad = read("710", "77A", id, &[0x01, 0xFF]);
+        let mut lines = read("710", "77A", 0x0600, &[1]).to_vec();
+        lines.extend(bad.clone());
+        let draft = drafted(&lines);
+        assert_eq!(listed(&draft), [0x0600]);
+        let notes = notes(&draft);
+        assert!(
+            notes.contains(&format!("{id:04X}")) && notes.contains("text"),
+            "{notes}"
+        );
+
+        // A good read lists it, with its own length, whichever comes first.
+        let good = read("710", "77A", id, b"4G0  ");
+        for lines in [[good.clone(), bad.clone()], [bad.clone(), good.clone()]] {
+            let draft = drafted(&lines.concat());
+            assert_eq!(did(only_module(&draft), id).length, Some(5));
+        }
+    }
+    // Padding alone is a value that isn't set, of the real length.
+    let unset = drafted(&read("710", "77A", 0xF187, &[0; 11]));
+    assert_eq!(did(only_module(&unset), 0xF187).length, Some(11));
 }
 
 #[test]
