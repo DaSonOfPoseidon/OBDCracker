@@ -144,7 +144,8 @@ must not go out on a faulted bus. A send the kernel refuses (the interface went 
 - `crates/obdcracker-cli/tests/socketcan_vcan.rs` runs the real binary and the library against the kernel's `vcan0`, with
   `obdcracker-sim` answering on the other end as ISO-TP frames, a module behind a shared ID written out frame by frame
   in the test (so the extended-address byte is checked against a second reading of
-  [safety.md](safety.md#addressing)), and a VW TP2.0 module written the same way (so the lengths on the wire, a 7-byte setup and a 1-byte disconnect, are checked against a second reading
+  [safety.md](safety.md#addressing)), and a VW TP2.0 module written the same way (so the lengths on the wire, a
+  7-byte setup and a 1-byte disconnect, are checked against a second reading
   of [tp20.md](tp20.md), not the sim's). The CI job `vcan` loads the module, creates `vcan0`, and runs
   them twice, without and with a driver echo (`OBDCRACKER_VCAN_ECHO` says which, and the test fails if the interface
   disagrees). The job fails, not skips, if the module can't be installed or loaded, and the tests fail if `vcan0` is missing.
