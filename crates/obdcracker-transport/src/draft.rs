@@ -387,6 +387,7 @@ impl<'a> Log<'a> {
                 discovery_tp20: None,
                 vin,
                 gateway_list: None,
+                extended_data: Vec::new(),
             },
             header,
             notes,

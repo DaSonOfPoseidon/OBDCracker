@@ -121,6 +121,7 @@ pub fn from_obdb_signalset(json: &[u8], model_year: u16, bitrate: u32) -> Result
             discovery_tp20: None,
             vin: None,
             gateway_list: None,
+            extended_data: Vec::new(),
         },
         header: vec![
             format!(

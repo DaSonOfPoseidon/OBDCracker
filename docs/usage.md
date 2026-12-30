@@ -479,7 +479,8 @@ first record it doesn't lay out follow as `not split`; if that is the first reco
 791 night vision DTC 001017 extended data not split: [77 76 76 1B 79 75 7B 17]
 ```
 
-The mileage is the car's own, in the bytes as well as in the fields, so look before you share the output.
+The date is from the car's own clock, which can be wrong. The mileage is the car's too, in the bytes as well as in the
+fields, so look before you share the output.
 
 ## `read-dids`
 

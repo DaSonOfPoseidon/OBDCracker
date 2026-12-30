@@ -130,7 +130,7 @@ fn splitting_stops_at_the_first_record_the_profile_does_not_lay_out() {
     assert_eq!(numbers(&profile, &records), [0x01]);
     let unknown = &records[2..];
     assert_eq!(profile.split_extended_data(&records).unsplit, unknown);
-    assert_eq!(numbers(&profile, unknown), []);
+    assert_eq!(numbers(&profile, unknown), [0u8; 0]);
     assert_eq!(profile.split_extended_data(unknown).unsplit, unknown);
 }
 
@@ -139,7 +139,7 @@ fn a_record_cut_short_or_sent_twice_is_not_split() {
     let profile = with_layouts(BOTH_RECORDS).unwrap();
     let whole = [0x02, 0x00, 0x01, 0x02, 0xAA, 0xBB, 0x68, 0x98, 0x0A, 0x26];
     assert_eq!(numbers(&profile, &whole), [0x02]);
-    assert_eq!(profile.split_extended_data(&whole).unsplit, []);
+    assert_eq!(profile.split_extended_data(&whole).unsplit, [0u8; 0]);
     for end in 0..whole.len() {
         let split = profile.split_extended_data(&whole[..end]);
         assert!(split.records.is_empty(), "{end}: {split:?}");
@@ -155,7 +155,7 @@ fn a_record_cut_short_or_sent_twice_is_not_split() {
 fn a_profile_without_layouts_splits_nothing() {
     let profile = with_layouts("").unwrap();
     let records = [0x01, 0x06, 0xFE];
-    assert_eq!(numbers(&profile, &records), []);
+    assert_eq!(numbers(&profile, &records), [0u8; 0]);
     assert_eq!(profile.split_extended_data(&records).unsplit, records);
 }
 
@@ -187,6 +187,33 @@ fn a_date_the_calendar_or_the_clock_does_not_have_stays_raw() {
     ] {
         assert_eq!(date(packed(fields)), None, "{fields:?}");
     }
+}
+
+#[test]
+fn a_bad_date_leaves_the_other_fields_and_records_split() {
+    let profile = with_layouts(BOTH_RECORDS).unwrap();
+    // 30 February 2026.
+    let date = packed([26, 2, 30, 0, 40, 38]);
+    let records = [
+        &[0x02, 0x00, 0x01, 0x02, 0xAA, 0xBB][..],
+        &date,
+        &[0x01, 0x05],
+    ]
+    .concat();
+    let split = profile.split_extended_data(&records);
+    let [second, first] = split.records.as_slice() else {
+        panic!("{split:?}");
+    };
+    assert_eq!(
+        second.fields,
+        [
+            ("distance", FieldValue::Number(258)),
+            ("unknown", FieldValue::Raw(&[0xAA, 0xBB])),
+            ("date", FieldValue::Raw(&date)),
+        ]
+    );
+    assert_eq!(first.fields, [("count", FieldValue::Number(5))]);
+    assert_eq!(split.unsplit, [0u8; 0]);
 }
 
 #[test]
@@ -321,7 +348,7 @@ fn a_hand_built_layout_that_does_not_validate_still_splits_without_a_panic() {
         values,
         [&records[1..6], &records[7..10], &[]].map(FieldValue::Raw)
     );
-    assert_eq!(split.unsplit, []);
+    assert_eq!(split.unsplit, [0u8; 0]);
 }
 
 proptest! {

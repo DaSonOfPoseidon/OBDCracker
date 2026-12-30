@@ -120,7 +120,8 @@ fields = [
 | `decode` | `number` (unsigned, big-endian, 1 to 4 bytes), `hex` (raw bytes as hex, 1 or more) or `vag_time` (4 bytes). |
 
 `vag_time` is VAG's date and time. From the top bit: the year since 2000 (6 bits), month (4), day (5), hour (5), minute
-(6) and second (6). Four bytes that aren't a date and time, such as all zeros, print as hex.
+(6) and second (6). Four bytes that aren't a date and time, such as all zeros, print as hex, and the other fields still
+print. It is the car's own clock, which can be wrong, and nothing says its time zone.
 
 A reply gives each record's number but not its length, so splitting (`Profile::split_extended_data`) stops at the first
 record that has no layout, is cut short or comes a second time. Like the DTC names, the fields are display data only, and
@@ -220,7 +221,8 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   A malformed VIN is ignored with a note; 17 of one filler byte, which means no VIN is stored, lists the DID.
 - **No values:** no serial number, coding or other data from the car is in the draft. Names come from ISO 14229-1, else
   `DID XXXX`.
-- **Not drafted:** discovery ranges, the gateway list, VAG addresses, extended addresses and DTC names.
+- **Not drafted:** discovery ranges, the gateway list, VAG addresses, extended addresses, DTC names and extended data
+  layouts.
 
 ## Importing an OBDb signalset
 
@@ -259,7 +261,7 @@ credits it, and none of it is in this repo.
   and marks it `unverified` in its comment. A module whose every command is marked says so too.
 - **Names:** `7E0` is `engine` and `7E1` `transmission`, which `fingerprint` looks up; the others are `module XXX` by
   request ID, with the extended address after it where there is one (`module 750 2A`).
-- **Not drafted:** discovery ranges, `[vin]`, the gateway list, VAG addresses and DTC names.
+- **Not drafted:** discovery ranges, `[vin]`, the gateway list, VAG addresses, DTC names and extended data layouts.
 
 No command reads a module with an extended address (#112) or a `kwp2000` one yet: `scan` skips both, and `fingerprint`
 refuses a profile whose `engine` or `transmission` is one. An engine or transmission listed as `kwp2000` may still
