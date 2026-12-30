@@ -209,7 +209,8 @@ Each entry names the class, what to check, and where it bit us.
   the answer's arrival, but an ELM can take 18 s to print a long answer the module sent at once. When you can't
   see when the other side acted, take the earliest moment it could have (the request), and stop trusting the
   deadline early enough for the next message to get there. Pick the failure that costs least: a needless `10 03`,
-  not a read sent into the default session (#68, three Codex rounds).
+  not a read sent into the default session (#68, three Codex rounds). Resetting the adapter (`ATZ`) says nothing about
+  the module either: `profile draft` took it for the end of an extended session the module could still be in (#407).
 - **A host timestamp is not when the other side acted, and a bound must hold in the dangerous direction only.**
   Timing the module's S3 from when a reply was read, or from the read less the print time at the link's nominal
   rate, trusts a session that may have lapsed: an adapter prints slower than its baud rate, USB adds latency, and a
