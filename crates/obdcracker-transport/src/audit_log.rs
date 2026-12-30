@@ -1,5 +1,6 @@
 //! Reads an audit log back, the JSON Lines [`Audited`](crate::Audited) writes. A log is untrusted
-//! input: a line that isn't exactly one it writes is an error, never skipped. See
+//! input: a line that doesn't hold exactly the keys and values of one it writes is an error, never
+//! skipped. See
 //! [`docs/safety.md#audit-log`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/safety.md#audit-log).
 
 use std::collections::BTreeMap;
@@ -131,9 +132,9 @@ impl std::error::Error for AuditLogError {}
 ///
 /// # Errors
 ///
-/// The first line that isn't one [`Audited`](crate::Audited) writes: a line cut short, an unknown
-/// `dir`, a key that is missing, extra or given twice, or a CAN ID or payload spelled another way
-/// than the log's.
+/// The first line that doesn't hold what one [`Audited`](crate::Audited) writes does: a line cut
+/// short, an unknown `dir`, a key that is missing, extra or given twice, or a CAN ID or payload
+/// spelled another way than the log's.
 pub fn parse(log: &[u8]) -> Result<Vec<Entry>, AuditLogError> {
     let mut lines: Vec<&[u8]> = log.split(|&b| b == b'\n').collect();
     // What follows the last line end, or all of an empty log.

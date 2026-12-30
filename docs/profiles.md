@@ -174,11 +174,12 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   session without one. `length` is set only if every sample had it; remove it where the value's length can vary, since
   a wrong one makes a correct reply read as malformed. A DID is `text` if ISO 14229-1 makes it text or every sample is
   printable, else `hex`.
-- **Extended session:** a DID read only while its module may have been in it (after `10 03`, until `50 01` or a new
-  session of the tool) is left out with a note, and no draft says `session = "extended"`. Add it by hand once it is
-  known.
+- **Extended session:** a DID read only while its module may have been in it (after `10 03`, until `50 01` or
+  10 s in which it heard and sent nothing) is left out with a note, and no draft says `session = "extended"`. Add it
+  by hand once it is known.
 - **VIN:** `[vin]` gets the manufacturer code alone, with no years or descriptor pattern, and a comment shows the rest
-  masked. A log with two different VINs is refused. A VIN read in a request for several DIDs isn't seen.
+  masked. A log with two different VINs is refused. A VIN read in a request for several DIDs isn't seen,
+  and a reply that holds no valid VIN is ignored with a note.
 - **No values:** no serial number, coding or other data from the car is in the draft. Names come from ISO 14229-1, else
   `DID XXXX`.
 - **Not drafted:** discovery ranges, the gateway list, VAG addresses, extended addresses and DTC names.

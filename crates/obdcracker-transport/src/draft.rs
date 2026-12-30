@@ -23,6 +23,9 @@ const PROFILE_IDS: RangeInclusive<u32> = 0x700..=0x7FF;
 const LAST_OBD_SERVICE: u8 = 0x0A;
 // Where VW TP2.0 channel setups go.
 const TP20_SETUP: u32 = 0x200;
+// Twice ISO 14229-2's S3 server time: a module that has heard nothing for longer has left the
+// extended session, even if it keeps the session longer than the standard says.
+const SESSION_LAPSE_MS: u64 = 10_000;
 const BAD_VIN: &str = "a VIN reply that holds no valid VIN was ignored";
 
 /// What the log can't say.
@@ -107,9 +110,10 @@ impl std::error::Error for DraftError {}
 pub fn from_log(entries: &[Entry], options: &Options) -> Result<Draft, DraftError> {
     let mut log = Log::default();
     for entry in entries {
+        log.lapse(entry.ts_ms);
         match &entry.record {
-            Record::Tx { id, payload } => log.request(*id, payload),
-            Record::Rx { id, payload } => log.reply(*id, payload, entry.line)?,
+            Record::Tx { id, payload } => log.request(*id, payload, entry.ts_ms),
+            Record::Rx { id, payload } => log.reply(*id, payload, entry)?,
             Record::Command { command, answer } => log.command(command, answer),
             _ => {}
         }
@@ -149,8 +153,9 @@ struct Seen {
 struct Log<'a> {
     open: Option<Request<'a>>,
     requested: bool,
-    // Request IDs whose module may be in the extended session.
-    extended: BTreeSet<u32>,
+    // Request IDs whose module may be in the extended session, and when it last heard or sent a
+    // frame.
+    extended: BTreeMap<u32, u64>,
     pairs: BTreeMap<(u32, u32), Seen>,
     // The VIN and the line it was first read on.
     vin: Option<(String, usize)>,
@@ -160,16 +165,26 @@ struct Log<'a> {
 }
 
 impl<'a> Log<'a> {
-    fn request(&mut self, id: u32, payload: &'a [u8]) {
+    fn lapse(&mut self, now: u64) {
+        self.extended
+            .retain(|_, last| now.saturating_sub(*last) <= SESSION_LAPSE_MS);
+    }
+
+    fn request(&mut self, id: u32, payload: &'a [u8], now: u64) {
+        for (module, last) in &mut self.extended {
+            if *module == id || id == FUNCTIONAL {
+                *last = now;
+            }
+        }
         // Flow control, which a backend sends while it receives a reply.
         if matches!(payload, [0x30, _, _]) {
             return;
         }
         self.requested = true;
-        let was_extended = self.extended.contains(&id);
+        let was_extended = self.extended.contains_key(&id);
         // Unanswered, it may still have switched the module.
         if matches!(payload, [0x10, 0x03 | 0x83]) {
-            self.extended.insert(id);
+            self.extended.insert(id, now);
         }
         self.open = None;
         if id > 0x7FF {
@@ -190,11 +205,8 @@ impl<'a> Log<'a> {
 
     fn command(&mut self, command: &str, answer: &str) {
         match command {
-            // A new session of the tool.
-            "ATZ" => {
-                self.open = None;
-                self.extended.clear();
-            }
+            // A new session of the tool. It resets the adapter, not the modules.
+            "ATZ" => self.open = None,
             // ISO 15765-4 at 500 kbit/s, the protocols the ELM327 driver uses.
             "ATSP6" | "ATSP7" => {
                 self.protocol_set |= answer.rsplit(" / ").next() == Some("OK");
@@ -203,10 +215,13 @@ impl<'a> Log<'a> {
         }
     }
 
-    fn reply(&mut self, source: u32, reply: &[u8], line: usize) -> Result<(), DraftError> {
+    fn reply(&mut self, source: u32, reply: &[u8], entry: &Entry) -> Result<(), DraftError> {
         let Some(open) = self.open.as_mut() else {
             return Ok(());
         };
+        if let Some(last) = self.extended.get_mut(&open.id) {
+            *last = entry.ts_ms;
+        }
         let Some(&sid) = open.payload.first() else {
             return Ok(());
         };
@@ -260,10 +275,11 @@ impl<'a> Log<'a> {
                         Err(_) if obd::is_vin_placeholder(data) => {}
                         Err(_) => {
                             self.ignored.insert(BAD_VIN);
+                            return Ok(());
                         }
                     }
                 }
-                if self.extended.contains(&request) {
+                if self.extended.contains_key(&request) {
                     seen.extended_dids.insert(did);
                 } else {
                     let printable = uds::decode_text(data).is_ok_and(|text| !text.is_empty());
@@ -288,19 +304,24 @@ impl<'a> Log<'a> {
                 }
             }
         }
-        if let Some(vin) = vin {
-            match &self.vin {
-                Some((first, first_line)) if first != vin => {
-                    return Err(DraftError::TwoVins {
-                        first_line: *first_line,
-                        line,
-                    });
-                }
-                Some(_) => {}
-                None => self.vin = Some((vin.to_owned(), line)),
+        match vin {
+            Some(vin) => self.saw_vin(vin, entry.line),
+            None => Ok(()),
+        }
+    }
+
+    fn saw_vin(&mut self, vin: &str, line: usize) -> Result<(), DraftError> {
+        match &self.vin {
+            Some((first, first_line)) if first != vin => Err(DraftError::TwoVins {
+                first_line: *first_line,
+                line,
+            }),
+            Some(_) => Ok(()),
+            None => {
+                self.vin = Some((vin.to_owned(), line));
+                Ok(())
             }
         }
-        Ok(())
     }
 
     fn draft(self, options: &Options) -> Result<Draft, DraftError> {
@@ -423,7 +444,8 @@ fn modules(
     modules
 }
 
-// The DIDs the log shows the module has that the draft doesn't list.
+// The DIDs the draft doesn't list: read only in the extended session, or asked for only in reads of
+// several, whose replies may have left some out.
 fn note_dids(notes: &mut Vec<String>, request: u32, seen: &Seen) {
     let mut note = |dids: Vec<u16>, why: &str| {
         if !dids.is_empty() {

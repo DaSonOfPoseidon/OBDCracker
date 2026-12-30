@@ -12,7 +12,7 @@ use obdcracker_transport::draft::{self, DraftError, Options};
 
 use crate::Cli;
 
-// Months of polling come to less than this.
+// Far more than a scan writes; days of `live` polling can pass it.
 const MAX_LOG: u64 = 256 << 20;
 
 pub(crate) fn draft(

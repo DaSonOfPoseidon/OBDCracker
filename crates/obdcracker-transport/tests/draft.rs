@@ -16,6 +16,11 @@ fn line(fields: &str) -> String {
     format!(r#"{{"ts_ms":1,{fields},"link":"usb-serial"}}"#)
 }
 
+// The same line, logged at `ts_ms`.
+fn at(ts_ms: u64, line: &str) -> String {
+    line.replacen("\"ts_ms\":1,", &format!("\"ts_ms\":{ts_ms},"), 1)
+}
+
 fn tx(id: &str, payload: &str) -> String {
     line(&format!(r#""dir":"tx","id":"{id}","payload":"{payload}""#))
 }
@@ -344,16 +349,51 @@ fn a_did_read_back_in_the_default_session_is_listed() {
     // A refused switch never left the default session.
     let refused = [tx("710", "10 03"), rx("77A", "7F 10 22")];
     assert_eq!(listed(&dids_after(&refused)), [0x0600, 0x0601]);
-    // A new session of the tool resets the adapter; the module's has lapsed by then.
-    let restarted = [
-        tx("710", "10 03"),
-        rx("77A", "50 03"),
-        cmd("ATZ", "ELM327 v1.4b"),
-    ];
-    assert_eq!(listed(&dids_after(&restarted)), [0x0600, 0x0601]);
     // Another module's extended session says nothing about this one.
     let other = [tx("714", "10 03"), rx("77E", "50 03")];
     assert_eq!(listed(&dids_after(&other)), [0x0600, 0x0601]);
+}
+
+// What is listed when 0x0601 is read `quiet` ms after the last frame of `between`.
+fn listed_after_quiet(between: &[String], quiet: u64) -> Vec<u16> {
+    let mut lines = read("710", "77A", 0x0600, &[1, 2, 3]).to_vec();
+    lines.extend_from_slice(between);
+    lines.extend(read("710", "77A", 0x0601, &[1, 2, 3]).map(|line| at(1 + quiet, &line)));
+    listed(&drafted(&lines))
+}
+
+#[test]
+fn only_a_quiet_module_has_left_the_extended_session() {
+    let enter = [tx("710", "10 03"), rx("77A", "50 03")];
+    assert_eq!(listed_after_quiet(&enter, 10_000), [0x0600]);
+    assert_eq!(listed_after_quiet(&enter, 10_001), [0x0600, 0x0601]);
+    // Unanswered, it may still have switched.
+    assert_eq!(listed_after_quiet(&enter[..1], 10_000), [0x0600]);
+
+    // An adapter reset says nothing about the module.
+    let [request, reply] = enter;
+    let reset = [request.clone(), reply.clone(), cmd("ATZ", "ELM327 v1.4b")];
+    assert_eq!(listed_after_quiet(&reset, 3_000), [0x0600]);
+
+    // Whatever it hears or says keeps it there: its own requests, a broadcast, a late reply.
+    for kept in [
+        at(9_000, &tx("710", "3E 80")),
+        at(9_000, &tx("7DF", "01 00")),
+        at(9_000, &rx("77A", "7F 10 78")),
+    ] {
+        let awake = [request.clone(), reply.clone(), kept];
+        assert_eq!(listed_after_quiet(&awake, 15_000), [0x0600], "{awake:?}");
+    }
+    // Another module's traffic doesn't.
+    let other = [
+        request.clone(),
+        reply.clone(),
+        at(9_000, &tx("714", "3E 80")),
+    ];
+    assert_eq!(listed_after_quiet(&other, 15_000), [0x0600, 0x0601]);
+    // A clock set back shows no quiet time.
+    let ahead = [at(50_000, &request), at(50_000, &reply)];
+    assert_eq!(listed_after_quiet(&ahead, 1), [0x0600]);
 }
 
 #[test]
@@ -422,6 +462,23 @@ fn a_vin_reply_that_holds_no_vin_gives_no_rule() {
             "{:?}",
             draft.header
         );
+    }
+}
+
+#[test]
+fn a_malformed_vin_gives_no_length() {
+    // As data of the DID it would list F190 with a length no VIN has.
+    let mut lines = read("7E0", "7E8", 0xF190, &[0xFF]).to_vec();
+    lines.extend(read("7E0", "7E8", 0xF187, b"AB"));
+    let draft = drafted(&lines);
+    assert_eq!(listed(&draft), [0xF187]);
+    assert!(notes(&draft).contains("no valid VIN"), "{}", notes(&draft));
+
+    // Nor does it spoil the length good reads gave. A filler VIN has the real one.
+    for data in [VIN.as_bytes(), &[b'-'; 17]] {
+        let mut lines = read("7E0", "7E8", 0xF190, data).to_vec();
+        lines.extend(read("7E0", "7E8", 0xF190, &[0xFF]));
+        assert_eq!(did(only_module(&drafted(&lines)), 0xF190).length, Some(17));
     }
 }
 
