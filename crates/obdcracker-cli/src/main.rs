@@ -9,17 +9,19 @@ mod update;
 mod vin_cmd;
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
-use clap::builder::PossibleValuesParser;
+use clap::builder::{OsStringValueParser, PossibleValuesParser, TypedValueParser};
 use clap::parser::ValueSource;
 use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use obdcracker_core::obd;
 use obdcracker_core::response::{self, Error as ReplyError, Nrc};
 use obdcracker_core::uds::{self, DiagnosticSession, UdsDtc};
-use obdcracker_profile::{Decode, DidSession, Profile, Protocol};
+use obdcracker_profile::{Decode, DidSession, Profile, ProfileError, Protocol};
 use obdcracker_safety::{ModuleIds, Policy, SupplyVoltage, VoltageCheck, VoltageThresholds};
 use obdcracker_sim::SimBus;
 use obdcracker_transport::discover::{self, DiscoverOptions};
@@ -129,16 +131,17 @@ struct Cli {
 
     /// Talk to a simulated car with this vehicle profile instead of an adapter
     #[arg(long, value_name = "PROFILE", group = "adapter",
-          value_parser = PossibleValuesParser::new(Profile::BUILTIN))]
-    sim: Option<String>,
+          value_parser = PossibleValuesParser::new(Profile::BUILTIN)
+              .try_map(|name| load_profile(name.as_ref())))]
+    sim: Option<ChosenProfile>,
 
-    /// The vehicle profile that gives module addresses [default: the --sim profile, else the
-    /// OBD-II engine and transmission IDs]. Before `fingerprint`, `scan`, `sweep`, `read-dids`,
-    /// `dtc` and `live`, the car's VIN is read and checked against the profile (see
-    /// --ignore-vin-mismatch)
+    /// The vehicle profile that gives module addresses: a built-in one by name (a7), else a
+    /// profile file (docs/profiles.md) [default: the --sim profile, else the OBD-II engine and
+    /// transmission IDs]. Before `fingerprint`, `scan`, `sweep`, `read-dids`, `dtc` and `live`,
+    /// the car's VIN is read and checked against the profile (see --ignore-vin-mismatch)
     #[arg(long, value_name = "PROFILE",
-          value_parser = PossibleValuesParser::new(Profile::BUILTIN))]
-    profile: Option<String>,
+          value_parser = OsStringValueParser::new().try_map(|given| load_profile(&given)))]
+    profile: Option<ChosenProfile>,
 
     /// With --sim: the simulated car's battery voltage, such as 11.5 [default: 12.6]. To try the
     /// low-voltage guard
@@ -179,6 +182,38 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+// A profile as `--profile` or `--sim` named it, loaded once, when the arguments are read.
+#[derive(Debug, Clone)]
+struct ChosenProfile {
+    name: String,
+    profile: Arc<Profile>,
+}
+
+// A built-in name wins over a file of that name, so `./a7` is how to name the file.
+fn load_profile(given: &OsStr) -> Result<ChosenProfile, String> {
+    let loaded = match given.to_str().filter(|n| Profile::BUILTIN.contains(n)) {
+        Some(builtin) => Profile::builtin(builtin),
+        None => Profile::from_file(Path::new(given)),
+    };
+    match loaded {
+        Ok(profile) => Ok(ChosenProfile {
+            name: given.to_string_lossy().into_owned(),
+            profile: Arc::new(profile),
+        }),
+        // A mistyped built-in name reads as a file that isn't there.
+        Err(e @ ProfileError::Read { .. }) => Err(format!(
+            "{e}; the built-in profiles are: {}",
+            Profile::BUILTIN.join(", ")
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+// The profile a command goes by: `--profile`, else the `--sim` car's.
+fn profile_or_sim(cli: &Cli) -> Option<&ChosenProfile> {
+    cli.profile.as_ref().or(cli.sim.as_ref())
 }
 
 // How an STN sends a request over 7 bytes (`--elm-segmenting`).
@@ -527,8 +562,8 @@ fn main() -> ExitCode {
     } else if (cli.sim.is_some() || cli.dry_run) && matches!(cli.command, Command::Adapter) {
         eprintln!("`adapter` needs a real adapter: use --serial <PORT> or --tcp <HOST:PORT>");
         ExitCode::from(2)
-    } else if let Some(profile) = &cli.sim {
-        match SimBus::builtin(profile) {
+    } else if let Some(sim) = &cli.sim {
+        match SimBus::builtin(&sim.name) {
             Ok(mut car) => {
                 if let Some(millivolts) = cli.sim_voltage {
                     car.set_supply_voltage(SupplyVoltage::Known { millivolts });
@@ -588,14 +623,7 @@ fn gsusb_bitrate(cli: &Cli) -> Result<(u32, BitrateSource), String> {
 
 // The bitrate the user or the vehicle profile gave, if either did. Both given must agree.
 fn configured_bitrate(cli: &Cli) -> Result<Option<u32>, String> {
-    let profile = match cli.profile.as_ref() {
-        Some(name) => Some(
-            Profile::builtin(name)
-                .map_err(|e| format!("profile {name}: {e}"))?
-                .bitrate,
-        ),
-        None => None,
-    };
+    let profile = cli.profile.as_ref().map(|chosen| chosen.profile.bitrate);
     match (cli.bitrate, profile) {
         (Some(given), Some(profile)) if given != profile => Err(format!(
             "--bitrate {given} contradicts the profile, whose bus runs at {profile} bit/s"
@@ -1184,16 +1212,15 @@ fn run_vin<T: Transport>(cli: &Cli, transport: &mut T, timing: Timing) -> ExitCo
     }
     let profile = cli
         .profile
-        .as_deref()
-        .and_then(|name| Profile::builtin(name).ok().map(|profile| (name, profile)));
+        .as_ref()
+        .map(|chosen| (chosen.name.as_str(), &*chosen.profile));
     let (mut found, mut failed) = (false, false);
     let mut vins = Vec::new();
     for reply in replies {
         match obd::decode_vin(&reply.payload) {
             Ok(vin) => {
-                let decoded = obdcracker_core::vin::decode(vin).map(|parsed| {
-                    vin_cmd::Decoded::new(parsed, profile.as_ref().map(|(n, p)| (*n, p)))
-                });
+                let decoded = obdcracker_core::vin::decode(vin)
+                    .map(|parsed| vin_cmd::Decoded::new(parsed, profile));
                 if cli.json {
                     if let Ok(decoded) = &decoded {
                         vins.push(decoded.entry(reply.source));
@@ -1225,39 +1252,47 @@ fn run_vin<T: Transport>(cli: &Cli, transport: &mut T, timing: Timing) -> ExitCo
 // The read-only policy, narrowed to the profile's modules when there is one, so requests go only
 // to its request IDs and the adapter shows only each module's own replies.
 fn policy(cli: &Cli) -> Result<Policy, String> {
-    let Some(name) = cli.profile.as_ref().or(cli.sim.as_ref()) else {
+    let Some(ChosenProfile { name, profile }) = profile_or_sim(cli) else {
         return Ok(Policy::read_only());
     };
-    let profile = Profile::builtin(name).map_err(|e| format!("profile {name}: {e}"))?;
     profile
         .narrow(Policy::read_only())
         .map_err(|e| format!("profile {name}: {e}"))
 }
 
+// The engine and transmission to read: whichever the profile has.
 fn fingerprint_modules(cli: &Cli) -> Result<Vec<UdsModule>, String> {
-    let Some(name) = cli.profile.as_ref().or(cli.sim.as_ref()) else {
+    let Some(ChosenProfile { name, profile }) = profile_or_sim(cli) else {
         return Ok(vec![UdsModule::obd_engine(), UdsModule::obd_transmission()]);
     };
-    let profile = Profile::builtin(name).map_err(|e| format!("profile {name}: {e}"))?;
-    ["engine", "transmission"]
-        .into_iter()
-        .map(|wanted| {
-            let module = profile
-                .module(wanted)
-                .ok_or_else(|| format!("profile {name} has no {wanted} module"))?;
-            // Extended addressing and other protocols need support the transports don't have yet.
-            if module.protocol != Protocol::Uds || module.extended_address.is_some() {
-                return Err(format!(
-                    "profile {name}'s {wanted} module isn't plain UDS, which fingerprint needs"
-                ));
-            }
-            Ok(UdsModule {
-                name: module.name.clone(),
-                request_id: module.request_id,
-                response_id: module.response_id,
-            })
-        })
-        .collect()
+    let mut modules = Vec::new();
+    let mut absent = Vec::new();
+    for wanted in ["engine", "transmission"] {
+        let Some(module) = profile.module(wanted) else {
+            absent.push(wanted);
+            continue;
+        };
+        // Extended addressing and other protocols need support the transports don't have yet.
+        if module.protocol != Protocol::Uds || module.extended_address.is_some() {
+            return Err(format!(
+                "profile {name}'s {wanted} module isn't plain UDS, which fingerprint needs"
+            ));
+        }
+        modules.push(UdsModule {
+            name: module.name.clone(),
+            request_id: module.request_id,
+            response_id: module.response_id,
+        });
+    }
+    if modules.is_empty() {
+        return Err(format!(
+            "profile {name} has no engine or transmission module"
+        ));
+    }
+    for wanted in absent {
+        eprintln!("note: profile {name} has no {wanted} module, so its DIDs aren't read");
+    }
+    Ok(modules)
 }
 
 fn run_fingerprint<T: Transport>(cli: &Cli, transport: &mut T, timing: Timing) -> ExitCode {
@@ -1352,16 +1387,15 @@ fn parse_did_range(text: &str) -> Result<(u16, u16), String> {
 }
 
 fn profile_module(cli: &Cli, name: &str, command: &str) -> Result<(UdsModule, Policy), String> {
-    let Some(profile_name) = cli.profile.as_ref().or(cli.sim.as_ref()) else {
+    let Some(chosen) = profile_or_sim(cli) else {
         return Err(format!(
             "{command} needs a profile that lists the module (--profile or --sim)"
         ));
     };
-    let profile =
-        Profile::builtin(profile_name).map_err(|e| format!("profile {profile_name}: {e}"))?;
-    let module = profile
+    let module = chosen
+        .profile
         .module(name)
-        .ok_or_else(|| format!("profile {profile_name} has no module named {name:?}"))?;
+        .ok_or_else(|| format!("profile {} has no module named {name:?}", chosen.name))?;
     if module.protocol != Protocol::Uds || module.extended_address.is_some() {
         return Err(format!("{name} isn't plain UDS, which {command} needs"));
     }
@@ -1491,7 +1525,6 @@ fn run_dtc<T: Transport>(
     } else {
         let profile = profile_of(cli);
         let text = profile
-            .as_ref()
             .and_then(|profile| profile.module(name))
             .and_then(|listed| listed.dtc_text(code));
         let label = dtc_label(&code.to_string(), text);
@@ -1559,12 +1592,9 @@ fn parse_did(text: &str) -> Result<u16, String> {
 
 // The length of each DID in the profile's module that gives one, which lets a reply be split.
 fn module_did_lengths(cli: &Cli, name: &str) -> Vec<(u16, usize)> {
-    cli.profile
-        .as_ref()
-        .or(cli.sim.as_ref())
-        .and_then(|profile| Profile::builtin(profile).ok())
-        .and_then(|profile| {
-            let module = profile.module(name)?;
+    profile_or_sim(cli)
+        .and_then(|chosen| {
+            let module = chosen.profile.module(name)?;
             Some(
                 module
                     .dids
@@ -1578,12 +1608,9 @@ fn module_did_lengths(cli: &Cli, name: &str) -> Vec<(u16, usize)> {
 
 // How the profile's module says to show each DID that gives a format.
 fn module_did_formats(cli: &Cli, name: &str) -> Vec<(u16, DidFormat)> {
-    cli.profile
-        .as_ref()
-        .or(cli.sim.as_ref())
-        .and_then(|profile| Profile::builtin(profile).ok())
-        .and_then(|profile| {
-            let module = profile.module(name)?;
+    profile_or_sim(cli)
+        .and_then(|chosen| {
+            let module = chosen.profile.module(name)?;
             Some(
                 module
                     .dids
@@ -1943,17 +1970,16 @@ fn print_dids(id: u32, name: &str, dids: &[(u16, Result<DidValue, ReadError>)]) 
     }
 }
 
-fn scan_modules(cli: &Cli) -> Result<Vec<ScanModule>, String> {
-    let Some(name) = cli.profile.as_ref().or(cli.sim.as_ref()) else {
-        return Ok([UdsModule::obd_engine(), UdsModule::obd_transmission()]
+fn scan_modules(cli: &Cli) -> Vec<ScanModule> {
+    let Some(ChosenProfile { profile, .. }) = profile_or_sim(cli) else {
+        return [UdsModule::obd_engine(), UdsModule::obd_transmission()]
             .into_iter()
             .map(|module| ScanModule {
                 module,
                 extra_dids: Vec::new(),
             })
-            .collect());
+            .collect();
     };
-    let profile = Profile::builtin(name).map_err(|e| format!("profile {name}: {e}"))?;
     let mut modules = Vec::with_capacity(profile.modules.len());
     for module in &profile.modules {
         // Extended addressing and other protocols need support the transports don't have yet.
@@ -1988,7 +2014,7 @@ fn scan_modules(cli: &Cli) -> Result<Vec<ScanModule>, String> {
                 .collect(),
         });
     }
-    Ok(modules)
+    modules
 }
 
 #[expect(clippy::struct_excessive_bools, reason = "one flag per discovery step")]
@@ -2015,8 +2041,8 @@ fn run_scan<T: Transport>(
     patient_ids: &[u32],
     reads: ScanReads,
 ) -> ExitCode {
-    let (mut modules, mut policy) = match scan_modules(cli).and_then(|m| Ok((m, policy(cli)?))) {
-        Ok(found) => found,
+    let (mut modules, mut policy) = match policy(cli) {
+        Ok(policy) => (scan_modules(cli), policy),
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);
@@ -2070,7 +2096,7 @@ fn run_scan<T: Transport>(
         }
         Ok(found) => {
             if !cli.json {
-                print_scan(&found, profile_of(cli).as_ref());
+                print_scan(&found, profile_of(cli));
             }
             note_out_of_step_detail(&found);
             let answered = found.anything_answered();
@@ -2105,7 +2131,7 @@ fn run_scan<T: Transport>(
     }
     if let (Some(profile), Some(scanned)) = (profile_of(cli), &scanned) {
         show_gateway_list(
-            cli, &profile, transport, &policy, scanned, tp20_tries, timing,
+            cli, profile, transport, &policy, scanned, tp20_tries, timing,
         );
     }
     if cli.json
@@ -2235,9 +2261,8 @@ fn print_gateway_list_preview(cli: &Cli) {
     );
 }
 
-fn profile_of(cli: &Cli) -> Option<Profile> {
-    let name = cli.profile.as_ref().or(cli.sim.as_ref())?;
-    Profile::builtin(name).ok()
+fn profile_of(cli: &Cli) -> Option<&Profile> {
+    profile_or_sim(cli).map(|chosen| &*chosen.profile)
 }
 
 // Reads the gateway's list of installed modules, if the profile has one and the gateway answered
@@ -2358,12 +2383,11 @@ fn gateway_list_lines(compared: &[Compared]) -> Vec<String> {
 }
 
 fn tp20_addresses(cli: &Cli) -> Result<Vec<u8>, String> {
-    let Some(name) = cli.profile.as_ref().or(cli.sim.as_ref()) else {
+    let Some(ChosenProfile { name, profile }) = profile_or_sim(cli) else {
         return Err(
             "--discover-tp20 needs a profile with TP2.0 addresses (--profile or --sim)".to_owned(),
         );
     };
-    let profile = Profile::builtin(name).map_err(|e| format!("profile {name}: {e}"))?;
     let addresses = profile.tp20_addresses();
     if addresses.is_empty() {
         return Err(format!(
@@ -2694,7 +2718,7 @@ fn shell_word(word: &str, windows: bool) -> Option<String> {
 // wide range if asked for, and the patient IDs.
 struct DiscoverySetup {
     name: String,
-    profile: Profile,
+    profile: Arc<Profile>,
     candidates: Vec<ModuleIds>,
     patient: Vec<ModuleIds>,
     policy: Policy,
@@ -2705,12 +2729,11 @@ fn discovery_setup(cli: &Cli, wide: bool, patient_ids: &[u32]) -> Result<Discove
         eprintln!("{e}");
         ExitCode::from(2)
     };
-    let Some(name) = cli.profile.as_ref().or(cli.sim.as_ref()) else {
+    let Some(ChosenProfile { name, profile }) = profile_or_sim(cli) else {
         return Err(usage(
             "--discover needs a profile with a discovery range (--profile or --sim)".to_owned(),
         ));
     };
-    let profile = Profile::builtin(name).map_err(|e| usage(format!("profile {name}: {e}")))?;
     let candidates = profile.candidates();
     if candidates.is_empty() {
         return Err(usage(format!(
@@ -2728,7 +2751,7 @@ fn discovery_setup(cli: &Cli, wide: bool, patient_ids: &[u32]) -> Result<Discove
         .map_err(|e| usage(format!("profile {name}: {e}")))?;
     Ok(DiscoverySetup {
         name: name.clone(),
-        profile,
+        profile: Arc::clone(profile),
         candidates,
         patient,
         policy,
@@ -2830,7 +2853,7 @@ fn discover_modules<T: Transport>(
 // What `--discover-29bit` needs, checked before anything is sent: a profile with a 29-bit range.
 struct Discovery29Setup {
     name: String,
-    profile: Profile,
+    profile: Arc<Profile>,
     candidates: Vec<ModuleIds>,
 }
 
@@ -2839,13 +2862,12 @@ fn discovery_29_bit_setup(cli: &Cli) -> Result<Discovery29Setup, ExitCode> {
         eprintln!("{e}");
         ExitCode::from(2)
     };
-    let Some(name) = cli.profile.as_ref().or(cli.sim.as_ref()) else {
+    let Some(ChosenProfile { name, profile }) = profile_or_sim(cli) else {
         return Err(usage(
             "--discover-29bit needs a profile with a 29-bit discovery range (--profile or --sim)"
                 .to_owned(),
         ));
     };
-    let profile = Profile::builtin(name).map_err(|e| usage(format!("profile {name}: {e}")))?;
     let candidates = profile.candidates_29bit();
     if candidates.is_empty() {
         return Err(usage(format!(
@@ -2854,7 +2876,7 @@ fn discovery_29_bit_setup(cli: &Cli) -> Result<Discovery29Setup, ExitCode> {
     }
     Ok(Discovery29Setup {
         name: name.clone(),
-        profile,
+        profile: Arc::clone(profile),
         candidates,
     })
 }
