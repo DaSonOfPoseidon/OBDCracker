@@ -26,7 +26,6 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use obdcracker_core::isotp::Addressing;
 use obdcracker_core::tp20::{self, Channel};
 use obdcracker_core::{obd, response, uds};
 use obdcracker_profile::{Decode, Profile, ProfileError, Protocol, STANDARD_DIDS, standard_decode};
@@ -51,12 +50,12 @@ pub enum FixtureError {
     UnknownModule(String),
     /// The fixture lists a module twice.
     DuplicateModule(String),
-    /// The module can't be simulated yet: only UDS modules with normal addressing can.
+    /// The module can't be simulated yet: only UDS modules can.
     UnsupportedModule(String),
     /// A value doesn't fit its format, such as a VIN that isn't 17 characters.
     Value(String),
     /// The module has OBD-II data but isn't on an OBD-II ID pair (requests 0x7E0..=0x7E7,
-    /// replies at the request ID + 8).
+    /// replies at the request ID + 8) with normal addressing.
     NotObd(String),
     /// A DID that is neither a standard identification DID (0xF180..=0xF19F) nor listed for the
     /// module in its profile (a `[[module.did]]`, or a table of its `[gateway_list]`).
@@ -75,14 +74,14 @@ impl fmt::Display for FixtureError {
             Self::Profile(e) => e.fmt(f),
             Self::UnknownModule(name) => write!(f, "the profile has no module named {name}"),
             Self::DuplicateModule(name) => write!(f, "module {name} is listed twice"),
-            Self::UnsupportedModule(name) => write!(
-                f,
-                "module {name}: only UDS modules with normal addressing can be simulated"
-            ),
+            Self::UnsupportedModule(name) => {
+                write!(f, "module {name}: only UDS modules can be simulated")
+            }
             Self::Value(message) => write!(f, "invalid fixture value: {message}"),
             Self::NotObd(name) => write!(
                 f,
-                "module {name} has OBD-II data but isn't on an OBD-II ID pair (0x7E0..=0x7E7 / +8)"
+                "module {name} has OBD-II data but isn't on an OBD-II ID pair (0x7E0..=0x7E7 / +8, \
+                 normal addressing)"
             ),
             Self::UnknownDid { module, did } => write!(
                 f,
@@ -107,6 +106,9 @@ const DEFAULT_SUPPLY: SupplyVoltage = SupplyVoltage::Known { millivolts: 12_600 
 ///
 /// A broadcast OBD-II request is answered by every module with OBD-II data, in fixture order.
 /// A request to an ID no module listens on gets no reply.
+/// A module with an extended address hears only requests to its ID with that address
+/// ([`Target::PhysicalExtended`]), its replies carry the address, and it never answers the
+/// broadcast.
 /// The battery reads 12.6 V ([`Transport::supply_voltage`]) unless [`SimBus::set_supply_voltage`]
 /// or [`SimBus::drop_supply_voltage_after`] says otherwise.
 /// A module leaves a non-default diagnostic session after S3 without a request: 5 s, as
@@ -139,8 +141,7 @@ impl SimBus {
             let module = profile
                 .module(&spec.module)
                 .ok_or_else(|| FixtureError::UnknownModule(spec.module.clone()))?;
-            // Approved requests carry no extended-address byte yet, so only normal addressing.
-            if module.protocol != Protocol::Uds || module.addressing() != Addressing::Normal {
+            if module.protocol != Protocol::Uds {
                 return Err(FixtureError::UnsupportedModule(spec.module));
             }
             if ecus.iter().any(|ecu| ecu.name == spec.module) {
@@ -190,7 +191,9 @@ impl SimBus {
                 }
             }
             let obd = spec.obd()?;
-            let obd_ids = (0x7E0..=0x7E7).contains(&module.request_id)
+            // ISO 15765-4's emissions ECUs use normal addressing, so only they hear a broadcast.
+            let obd_ids = module.extended_address.is_none()
+                && (0x7E0..=0x7E7).contains(&module.request_id)
                 && module.response_id == module.request_id + 8;
             if obd.is_some() && !obd_ids {
                 return Err(FixtureError::NotObd(spec.module));
@@ -198,6 +201,7 @@ impl SimBus {
             ecus.push(Ecu {
                 request_id: module.request_id,
                 response_id: module.response_id,
+                address: module.extended_address,
                 obd,
                 dids,
                 dtc: spec.dtc_service()?,
@@ -388,13 +392,6 @@ impl Transport for SimBus {
     }
 
     fn send(&mut self, request: &Approved) -> Result<(), Error> {
-        if request.target().extended_address().is_some() {
-            return Err(Error::Adapter(
-                "the simulator has no sub-addressed modules (ISO-TP extended addressing) yet, so \
-                 nothing was sent"
-                    .to_owned(),
-            ));
-        }
         self.sent.push(request.clone());
         match request.target() {
             Target::Tp20Setup(address) => {
@@ -430,17 +427,20 @@ impl Transport for SimBus {
             let listens = match request.target() {
                 Target::ObdFunctional => ecu.has_obd(),
                 // A profile's IDs say their width, so an 11-bit ID never matches a 29-bit one.
-                Target::Physical(id) | Target::Physical29(id) => ecu.request_id == id,
-                Target::PhysicalExtended { .. } | Target::Tp20Setup(_) | Target::Tp20Channel(_) => {
-                    false
+                Target::Physical(id) | Target::Physical29(id) => {
+                    ecu.request_id == id && ecu.address.is_none()
                 }
+                Target::PhysicalExtended { id, address } => {
+                    ecu.request_id == id && ecu.address == Some(address)
+                }
+                Target::Tp20Setup(_) | Target::Tp20Channel(_) => false,
             };
             if !listens {
                 continue;
             }
             for payload in ecu.answer(request.payload(), functional) {
                 self.replies
-                    .push_back(Response::new(ecu.response_id, payload));
+                    .push_back(Response::new(ecu.response_id, payload).with_address(ecu.address));
             }
         }
         Ok(())
