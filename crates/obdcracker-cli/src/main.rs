@@ -21,7 +21,7 @@ use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEn
 use obdcracker_core::obd;
 use obdcracker_core::response::{self, Error as ReplyError, Nrc};
 use obdcracker_core::uds::{self, DiagnosticSession, UdsDtc};
-use obdcracker_profile::{Decode, DidSession, Profile, ProfileError, Protocol};
+use obdcracker_profile::{Decode, DidSession, FieldValue, Profile, ProfileError, Protocol};
 use obdcracker_safety::{ModuleIds, Policy, SupplyVoltage, VoltageCheck, VoltageThresholds};
 use obdcracker_sim::SimBus;
 use obdcracker_transport::discover::{self, DiscoverOptions};
@@ -1528,7 +1528,7 @@ fn run_dtc<T: Transport>(
             .and_then(|profile| profile.module(name))
             .and_then(|listed| listed.dtc_text(code));
         let label = dtc_label(&code.to_string(), text);
-        for line in dtc_detail_lines(module.response_id, &module.name, &label, &found) {
+        for line in dtc_detail_lines(module.response_id, &module.name, &label, &found, profile) {
             println!("{line}");
         }
     }
@@ -1546,9 +1546,15 @@ fn run_dtc<T: Transport>(
     }
 }
 
-// What was read for one DTC: its snapshots, then its extended data. `label` is the DTC as
-// `dtc_label` prints it.
-fn dtc_detail_lines(id: u32, name: &str, label: &str, found: &DtcDetail) -> Vec<String> {
+// What was read for one DTC: its snapshots, then its extended data and the fields the profile
+// splits it into. `label` is the DTC as `dtc_label` prints it.
+fn dtc_detail_lines(
+    id: u32,
+    name: &str,
+    label: &str,
+    found: &DtcDetail,
+    profile: Option<&Profile>,
+) -> Vec<String> {
     let line = |what: &str, value: &Result<RecordData, ReadError>| match value {
         Ok(data) if data.records.is_empty() => format!(
             "{id:03X} {name} DTC {label} {what}: none (status {:02X}, {})",
@@ -1573,7 +1579,45 @@ fn dtc_detail_lines(id: u32, name: &str, label: &str, found: &DtcDetail) -> Vec<
             }
         ),
     };
-    vec![line("snapshots", &found.snapshots), extended]
+    let mut lines = vec![line("snapshots", &found.snapshots), extended];
+    if let (Some(profile), Some(Ok(data))) = (profile, &found.extended_data) {
+        let split = profile.split_extended_data(&data.records);
+        for record in &split.records {
+            let fields: Vec<_> = record
+                .fields
+                .iter()
+                .map(|(field, value)| format!("{field} {}", extended_field(value)))
+                .collect();
+            lines.push(format!(
+                "{id:03X} {name} DTC {label} extended data {:02X}: {}",
+                record.number,
+                fields.join(", ")
+            ));
+        }
+        // With no record split, the line above has these bytes already.
+        if !split.records.is_empty() && !split.unsplit.is_empty() {
+            lines.push(format!(
+                "{id:03X} {name} DTC {label} extended data not split: [{}]",
+                hex(split.unsplit)
+            ));
+        }
+    }
+    lines
+}
+
+fn extended_field(value: &FieldValue<'_>) -> String {
+    match value {
+        FieldValue::Number(number) => number.to_string(),
+        FieldValue::Time {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        } => format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"),
+        FieldValue::Raw(bytes) => format!("[{}]", hex(bytes)),
+    }
 }
 
 // The most DIDs a `22` read can name and still fit one CAN frame: 1 + 2 * 3 = 7 bytes.
@@ -3129,12 +3173,7 @@ fn print_scan(found: &Scan, profile: Option<&Profile>) {
                 None
             }
         };
-        // The profile's names only for the module it lists: a discovered module's name could be
-        // anything.
-        let named = profile
-            .and_then(|profile| profile.module(name))
-            .filter(|listed| listed.response_id == id);
-        for line in dtc_lines(module, format, named) {
+        for line in dtc_lines(module, format, profile) {
             println!("{line}");
         }
     }
@@ -3150,9 +3189,14 @@ fn dtc_label(code: &str, name: Option<&str>) -> String {
 fn dtc_lines(
     module: &scan::ModuleScan,
     format: Option<uds::DtcFormat>,
-    names: Option<&obdcracker_profile::Module>,
+    profile: Option<&Profile>,
 ) -> Vec<String> {
     let (id, name) = (module.response_id, &module.name);
+    // The profile's names only for the module it lists: a discovered module's name could be
+    // anything.
+    let names = profile
+        .and_then(|profile| profile.module(name))
+        .filter(|listed| listed.response_id == id);
     let dtcs = match &module.dtcs {
         Ok(dtcs) if dtcs.is_empty() => return vec![format!("{id:03X} {name} DTCs (no faults)")],
         Ok(dtcs) => dtcs,
@@ -3180,7 +3224,7 @@ fn dtc_lines(
             .find(|reading| reading.dtc == record.dtc);
         if let Some(reading) = reading.filter(|_| shown.insert(record.dtc)) {
             let label = dtc_label(&record.dtc.to_string(), text);
-            lines.extend(dtc_detail_lines(id, name, &label, &reading.detail));
+            lines.extend(dtc_detail_lines(id, name, &label, &reading.detail, profile));
         }
     }
     if let Some(details) = &module.dtc_details {
@@ -3240,9 +3284,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::socketcan_unconfirmed_warning;
     use super::{
-        Cli, Discovery, ScanReads, configured_bitrate, dtc_lines, dtc_out_of_step_note,
-        gateway_list_lines, gsusb_bitrate, resume_command, run_scan, show_common_id,
-        sweep_out_of_step_note, tp20_identification,
+        Cli, Discovery, ScanReads, configured_bitrate, dtc_detail_lines, dtc_lines,
+        dtc_out_of_step_note, gateway_list_lines, gsusb_bitrate, resume_command, run_scan,
+        show_common_id, sweep_out_of_step_note, tp20_identification,
     };
 
     // A module with two DTCs: 0016A0, whose snapshot read the A7's gateway refused with 7F 19 13
@@ -3296,8 +3340,7 @@ mod tests {
     #[test]
     fn a_dtc_the_profile_names_prints_its_name_in_quotes() {
         let profile = named_profile();
-        let names = profile.module("gateway");
-        let lines = dtc_lines(&listing(None), None, names);
+        let lines = dtc_lines(&listing(None), None, Some(&profile));
         assert_eq!(
             lines,
             [
@@ -3332,7 +3375,7 @@ mod tests {
         let lines = dtc_lines(
             &listing(Some(details)),
             Some(obdcracker_core::uds::DtcFormat::SaeJ2012Da00),
-            profile.module("gateway"),
+            Some(&profile),
         );
         assert_eq!(
             lines,
@@ -3345,6 +3388,39 @@ mod tests {
                 "77A gateway DTC 029900 extended data: none (status 01, failed)",
             ]
         );
+    }
+
+    #[test]
+    fn extended_data_the_profile_lays_out_is_split_under_its_bytes() {
+        let toml = "name = \"test car\"\nbitrate = 500000\n\
+                    [[extended_data]]\nrecord = 0x01\nfields = [\
+                    { name = \"count\", length = 1, decode = \"number\" }, \
+                    { name = \"unknown\", length = 2, decode = \"hex\" }, \
+                    { name = \"date\", length = 4, decode = \"vag_time\" }]\n";
+        let profile = Profile::from_toml(toml).unwrap();
+        let split = |records: &[u8]| {
+            let mut found = reading(0x00_16A0, Err(refused())).detail;
+            found.extended_data = Some(Ok(RecordData {
+                status: DtcStatus(0x01),
+                records: records.to_vec(),
+            }));
+            let lines = dtc_detail_lines(0x77A, "gateway", "0016A0", &found, Some(&profile));
+            lines[2..].to_vec()
+        };
+        let whole = [0x01, 0x05, 0x00, 0x0A, 0x0D, 0x0A, 0x61, 0xC8];
+        let first = "77A gateway DTC 0016A0 extended data 01: count 5, unknown [00 0A], \
+                     date 2003-04-05 06:07:08";
+        assert_eq!(split(&whole), [first]);
+        assert_eq!(
+            split(&[&whole[..], &[0x71, 0x01]].concat()),
+            [
+                first,
+                "77A gateway DTC 0016A0 extended data not split: [71 01]"
+            ]
+        );
+        // The line above has every byte already.
+        assert_eq!(split(&[0x71, 0x01]), Vec::<String>::new());
+        assert_eq!(split(&[]), Vec::<String>::new());
     }
 
     #[test]

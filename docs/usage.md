@@ -451,10 +451,11 @@ obdcracker --profile a7 dtc --module gateway --code 0016A0  # one DTC's stored d
 Reads one DTC from one profile module: every snapshot record (`19 04 <DTC> FF`), what the module stored when the fault
 happened, then every extended data record (`19 06 <DTC> FF`), such as how often it happened. The code is the six hex
 digits `scan` lists. Records print as hex, each a record number and its data: their lengths depend on the module's data
-identifiers, so they aren't split up. A snapshot reply whose first record is shorter than the identifiers its count
-declares (each a 2-byte DID and data), or that declares none, is shown as undecodable, with its bytes. A refusal of
-one read doesn't stop the other. If the snapshot read goes unanswered, the extended data isn't asked, because a late
-refusal doesn't say which read it answers; nor if the module says it's busy (NRC 0x21), since it's still on the first.
+identifiers, so only extended data the profile lays out is [split up](#split-extended-data). A snapshot reply whose
+first record is shorter than the identifiers its count declares (each a 2-byte DID and data), or that declares none, is
+shown as undecodable, with its bytes. A refusal of one read doesn't stop the other. If the snapshot read goes
+unanswered, the extended data isn't asked, because a late refusal doesn't say which read it answers; nor if the module
+says it's busy (NRC 0x21), since it's still on the first.
 The code can't be 000000 (no code) or FFFFFF (every group). If the module answers nothing, the command fails. If the
 profile names the DTC (`[[module.dtc]]`), the name is printed in quotes after the code. [`scan --dtc-detail`](#--dtc-detail)
 reads these for every DTC a module lists.
@@ -463,6 +464,21 @@ reads these for every DTC a module lists.
 the default is `FF`, every record. `FE` is refused: it means every OBD record only to the extended data read. It's
 for a module that refuses `FF` but may answer a single record (#169). A reply for another record isn't taken as the
 answer, since it may be a late answer to an earlier request.
+
+### Split extended data
+
+Under the bytes, each extended data record the profile lays out
+([`[[extended_data]]`](profiles.md#extended-data-records)) prints its fields on a line of its own. The bytes from the
+first record it doesn't lay out follow as `not split`; if that is the first record of all, there is nothing to add:
+
+```text
+791 night vision DTC 001017 extended data: [01 06 FE 02 3B 02 3C 84 00 00 68 98 0A 26 77 76 76 1B 79 75 7B 17] (status 09, failed, confirmed)
+791 night vision DTC 001017 extended data 01: priority 6, fault frequency 254
+791 night vision DTC 001017 extended data 02: reset counter 59, mileage (km) 146564, unknown [00 00], date 2026-02-12 00:40:38
+791 night vision DTC 001017 extended data not split: [77 76 76 1B 79 75 7B 17]
+```
+
+The mileage is the car's own, in the bytes as well as in the fields, so look before you share the output.
 
 ## `read-dids`
 

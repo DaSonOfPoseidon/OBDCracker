@@ -86,8 +86,9 @@ for `dtc`. A reply that names another DTC than the one asked for isn't an answer
 is a stop of the same kind. A refusal of one read doesn't stop the other, or the next DTC: the A7 gateway refused the
 snapshot read with `7F 19 13` and answered the extended data with no records (#124).
 
-The records are as the module sent them (`dtc` explains how to read them), and `dtc_details` isn't part of `diff`, since
-snapshots and counters change between runs.
+The records are as the module sent them (`dtc` explains how to read them, and `Profile::split_extended_data` splits the
+extended data the profile lays out), and `dtc_details` isn't part of `diff`, since snapshots and counters change between
+runs.
 
 ## Gateway list
 
