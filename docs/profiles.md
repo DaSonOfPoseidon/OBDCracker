@@ -30,9 +30,11 @@ everything below. The built-in profiles are loaded by name (`Profile::builtin`),
 | `[discovery_29bit]` | Where to look on 29-bit IDs (optional). |
 | `[discovery_tp20]` | The VAG addresses to try VW TP2.0 channel setups to (optional). Without it the narrowed policy allows no channel setup. |
 | `[gateway_list]` | The DIDs of a VAG gateway's installed-module list, which `scan` reads and compares with what answered (optional). |
+| `[[extended_data]]` | How to split the extended data records a module stores with a DTC ([below](#extended-data-records)) (optional). |
 
-Names (the profile's, modules' and DIDs') can't be empty or blank, start or end with spaces (so a lookup by the visible
-text finds them) or hold a control character (they are printed to a terminal). Module names are unique ignoring case.
+Names (the profile's, modules', DIDs' and extended data fields') can't be empty or blank, start or end with spaces (so a
+lookup by the visible text finds them) or hold a control character (they are printed to a terminal). Module names are
+unique ignoring case.
 
 ### `[vin]`
 
@@ -94,6 +96,41 @@ The names are display data only. They add no request and no service, so they don
 (`Profile::narrow`), and a DTC without one prints as before. The text output shows the name in quotes after the code
 (`77A gateway DTC 0016A0 "name" failed (status 01)`); the JSON output doesn't carry it. The built-in A7 profile has
 none: there is no source for its codes' names that this project may copy.
+
+### Extended data records
+
+`[[extended_data]]` lays out one of the records a module stores with a DTC (`19 06`), so that
+[`dtc`](usage.md#dtc) and `scan --dtc-detail` print its fields. The layouts hold for every module of the car:
+
+```toml
+[[extended_data]]
+record = 0x02
+fields = [
+  { name = "reset counter", length = 1, decode = "number" },
+  { name = "mileage (km)", length = 3, decode = "number" },
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `record` | The record's number. Not `0xFE` or `0xFF`, which ask for several records. No repeats. |
+| `fields` | The record's fields in the order sent, at least one. Together they must cover the whole record, or the next one is looked for in the wrong place. |
+| `name` | What the field holds. No repeats within a record, ignoring case. |
+| `length` | The field's length in bytes. |
+| `decode` | `number` (unsigned, big-endian, 1 to 4 bytes), `hex` (raw bytes as hex, 1 or more) or `vag_time` (4 bytes). |
+
+`vag_time` is VAG's date and time. From the top bit: the year since 2000 (6 bits), month (4), day (5), hour (5), minute
+(6) and second (6). Four bytes that aren't a date and time, such as all zeros, print as hex.
+
+A reply gives each record's number but not its length, so splitting (`Profile::split_extended_data`) stops at the first
+record that has no layout, is cut short or comes a second time. Like the DTC names, the fields are display data only, and
+the JSON output doesn't carry them.
+
+The A7's two layouts come from its night vision module, the only one that has sent records so far, and fit the replies
+of the brakes, rear climate and MMI of a contributor's 2018 A6 (C7) (#349). The names are those of VCDS, and
+[Ross-Tech's manual](https://www.ross-tech.com/vcds-lite/manual/dtc.html) explains the priority, frequency and reset
+counter. The mileage and date look to be from the fault's first time: on the A6 both stayed the same while the frequency
+of two faults rose.
 
 ### Discovery ranges
 

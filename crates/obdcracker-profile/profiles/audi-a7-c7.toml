@@ -45,6 +45,25 @@ bitrate = 500000
 wmi = ["WAU"]
 years = [2012, 2018]
 
+# What a module stores with a DTC (19 06), from the night vision's reply in session 13, the only one
+# with records so far. A contributor's 2018 A6 (C7) sends the same two from its brakes, rear climate
+# and MMI (#349). The unknown bytes were 00 00 in all of them.
+[[extended_data]]
+record = 0x01
+fields = [
+  { name = "priority", length = 1, decode = "number" },
+  { name = "fault frequency", length = 1, decode = "number" },
+]
+
+[[extended_data]]
+record = 0x02
+fields = [
+  { name = "reset counter", length = 1, decode = "number" },
+  { name = "mileage (km)", length = 3, decode = "number" },
+  { name = "unknown", length = 2, decode = "hex" },
+  { name = "date", length = 4, decode = "vag_time" },
+]
+
 [[module]]
 name = "engine"
 vag_address = 0x01

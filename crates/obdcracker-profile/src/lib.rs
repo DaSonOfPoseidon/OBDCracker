@@ -30,6 +30,12 @@ use obdcracker_core::vin::Vin;
 use obdcracker_safety::{ModuleIds, NarrowingError, Policy};
 use serde::Deserialize;
 
+mod extended_data;
+
+pub use extended_data::{
+    ExtendedData, ExtendedRecord, FieldDecode, FieldValue, RecordField, SplitRecord,
+};
+
 /// One car's profile.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +59,10 @@ pub struct Profile {
     pub vin: Option<VinRule>,
     /// The tables of the VAG gateway's installed-module list, if the car has them.
     pub gateway_list: Option<GatewayList>,
+    /// How to split a DTC's extended data records ([`Profile::split_extended_data`]), no record
+    /// twice. The car's modules share the layouts.
+    #[serde(default)]
+    pub extended_data: Vec<ExtendedRecord>,
 }
 
 /// The VINs a profile fits: all of the checks it gives must pass ([`Profile::matches_vin`]).
@@ -426,7 +436,7 @@ pub enum ProfileError {
         /// The DID.
         did: u16,
     },
-    /// The profile, a module or a DID has an empty or blank name.
+    /// The profile, a module, a DID or an extended data field has an empty or blank name.
     EmptyName,
     /// A name starts or ends with spaces, so a lookup by its visible text wouldn't find it.
     PaddedName(String),
@@ -470,6 +480,18 @@ pub enum ProfileError {
     VinVds(String),
     /// The model years in `[vin]` are reversed or outside 1980 to 2039.
     VinYears([u16; 2]),
+    /// An extended data record's number is 0xFE or 0xFF, which ask for several records, or is
+    /// listed twice.
+    ExtendedRecord(u8),
+    /// An extended data record has no fields, or two with one name, ignoring case.
+    ExtendedRecordFields(u8),
+    /// An extended data record's field has a length its decode doesn't take ([`FieldDecode`]).
+    ExtendedFieldLength {
+        /// The record.
+        record: u8,
+        /// The field's name.
+        field: String,
+    },
 }
 
 impl fmt::Display for ProfileError {
@@ -551,6 +573,18 @@ impl fmt::Display for ProfileError {
             Self::VinYears([first, last]) => write!(
                 f,
                 "[vin]: years {first} to {last} aren't a range within 1980 to 2039"
+            ),
+            Self::ExtendedRecord(number) => write!(
+                f,
+                "extended data: record {number:02X} is FE or FF, which mean several, or is listed twice"
+            ),
+            Self::ExtendedRecordFields(number) => write!(
+                f,
+                "extended data: record {number:02X} has no fields, or two with one name"
+            ),
+            Self::ExtendedFieldLength { record, field } => write!(
+                f,
+                "extended data: record {record:02X}'s field {field:?} has a length its decode doesn't take"
             ),
         }
     }
@@ -810,7 +844,7 @@ impl Profile {
                 .iter()
                 .flat_map(|m| std::iter::once(&m.name).chain(m.dids.iter().map(|did| &did.name))),
         );
-        for name in names {
+        for name in names.chain(self.extended_field_names()) {
             if name.trim().is_empty() {
                 return Err(ProfileError::EmptyName);
             }
@@ -904,7 +938,7 @@ impl Profile {
         if let Some(rule) = &self.vin {
             rule.validate()?;
         }
-        Ok(())
+        self.validate_extended_data()
     }
 
     fn validate_gateway_list(&self, list: &GatewayList) -> Result<(), ProfileError> {
