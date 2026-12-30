@@ -68,10 +68,21 @@ clearing requests it may let a module accept stay locked by their own tiers.
   - VAG: requests `0x17FC00xx`, answered on `0x17FE00xx`. Without a profile their reply IDs are unknown.
   - The ranges don't overlap the 11-bit one, so an ID's width follows from its value (`Target::physical`), and a
     29-bit ID is never sent as 11-bit or the other way round.
-- **Narrowing to a profile:** a request must go to one of its modules' request IDs, never a reply ID. A module's
-  reply ID must have its request ID's width: for 11-bit, `0x700..=0x7FF` but not `0x7DF`; for 29-bit, `0x18DAF1xx`
-  (`xx` not `0xF1`) or `0x17FE00xx`. An ID can't be both one module's request and a module's reply, and a request ID
-  has one reply ID. A profile only narrows, so it can't make a refused ID allowed.
+- **Extended addresses:** modules can share an 11-bit request and reply ID, told apart by an ISO-TP extended-address
+  byte, the first data byte of every frame both ways (Toyota's body modules share `0x750`/`0x758`). Each is its own
+  target (`Target::physical_extended`): the request ID follows the 11-bit rule above, and only a policy narrowed to
+  that ID and address approves it. Addresses `0x01..=0x07` are always refused, since a module on the same ID with
+  normal addressing would read the byte as a frame's length, and `01 04 ...` is OBD-II mode 04, which clears DTCs.
+  Such a module would take `0x10..=0x1F` as the start of a multi-frame message, which one request can't complete,
+  since every frame of it starts with the same byte.
+- **Nothing sends to an extended address yet** (#112). The ELM327/STN driver, the raw CAN backends and the simulator
+  refuse such a request before writing anything, and `DryRun` prints its frames, address byte first.
+- **Narrowing to a profile:** a request must go to one of its modules' request IDs, with that module's extended
+  address or none as it has, never to a reply ID. An extended address goes with 11-bit IDs only, and a request ID is
+  used either with addresses or without. A module's reply ID must have its request ID's width: for 11-bit,
+  `0x700..=0x7FF` but not `0x7DF`; for 29-bit, `0x18DAF1xx` (`xx` not `0xF1`) or `0x17FE00xx`. An ID can't be both one
+  module's request and a module's reply, and a request ID has one reply ID. A profile only narrows, so it can't make a
+  refused ID allowed.
 - **VW TP2.0:** the tester is address 0, never a channel setup's target, and neither is `0xF0..=0xFF`, the
   broadcast addresses, which more than one module may answer. A setup is `<address> C0 00 10 00 03 01` on `0x200`:
   the module picks the ID it listens on, and the tester asks to be answered on `0x300` (for KWP2000). The module
@@ -116,7 +127,7 @@ record. `Transport::recv_logged`'s default ignores `before_send`, since no backe
 adapter sends its own flow control); a backend that does must override it, and a wrapper must forward it.
 
 A window has no timer; the backend drops it when the transfer ends. It uses normal addressing and block size 0 with no
-separation time (extended addressing is #112).
+separation time. A request to an extended address opens no window yet (#112), so none mints a token for one.
 
 ## Back up before every change
 
@@ -184,7 +195,8 @@ these keys for its `dir`:
 
 | `dir` | Keys |
 |---|---|
-| `tx`, `rx`, `tx_frame`, `rx_frame` | `id`, `payload` |
+| `tx`, `rx` | `id`, `payload`, and `address` to or from a module with an extended address |
+| `tx_frame`, `rx_frame` | `id`, `payload` |
 | `cmd` | `cmd`, `answer` |
 | `unread`, `status` | `line` |
 | `setting` | `name`, `value` |
@@ -193,7 +205,8 @@ these keys for its `dir`:
 | `heard` | `id` (3 digits for an 11-bit ID, 8 for a 29-bit one), `payload` |
 | `err` | `op`, `error`, and `id` for a send |
 
-An `id` is upper-case hex in at least three digits, and a `payload` upper-case hex bytes separated by single spaces.
+An `id` is upper-case hex in at least three digits, a `payload` upper-case hex bytes separated by single spaces, and
+an `address` two upper-case hex digits.
 `audit_log::parse` (in `obdcracker-transport`, with its `serde` feature) reads a log back, and refuses a line that isn't
 one of these: an unknown `dir`, a key missing, extra or given twice, or a number or ID spelled another way. The error
 names the line and quotes nothing from it.
