@@ -594,8 +594,14 @@ impl Profile {
     pub fn from_toml(text: &str) -> Result<Self, ProfileError> {
         let profile: Self = toml::from_str(text).map_err(|e| {
             // The parser quotes the line it refused, whatever bytes are on it.
-            let printable = |c: char| if c.is_control() && c != '\n' { '?' } else { c };
-            ProfileError::Toml(e.to_string().chars().map(printable).collect())
+            let printable = |c: char| match c {
+                '\n' | '\t' => Some(c),
+                // The end of a Windows line.
+                '\r' => None,
+                _ if c.is_control() => Some('?'),
+                _ => Some(c),
+            };
+            ProfileError::Toml(e.to_string().chars().filter_map(printable).collect())
         })?;
         profile.validate()?;
         Ok(profile)

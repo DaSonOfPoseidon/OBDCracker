@@ -1668,8 +1668,17 @@ fn an_error_never_prints_a_control_character() {
     for text in [gateway.as_str(), "name = \"\x1b[2J\"\n"] {
         let message = Profile::from_toml(text).unwrap_err().to_string();
         assert!(
-            !message.chars().any(|c| c.is_control() && c != '\n'),
+            !message
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t'),
             "{message:?}"
         );
     }
+}
+
+#[test]
+fn a_toml_error_quotes_tabs_and_windows_line_ends_as_written() {
+    let text = "name = \"test car\"\r\n\tbitrate = x\r\n";
+    let message = Profile::from_toml(text).unwrap_err().to_string();
+    assert!(message.contains("\tbitrate = x\n"), "{message:?}");
 }
