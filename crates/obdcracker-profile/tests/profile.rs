@@ -780,14 +780,21 @@ fn a_discovery_policy_allows_candidates_but_never_their_reply_ids() {
 #[test]
 fn rejects_a_discovery_range_that_would_send_on_a_reply_id() {
     for (first, last, offset) in [
-        // 0x70E..=0x77A includes the gateway's reply ID 0x77A.
-        (0x70E, 0x77A, 0x6A),
+        // The gateway's reply ID 0x77A, which no candidate answers on (0x710 isn't in the range).
+        (0x711, 0x77A, 0x6A),
         // Replies at +0x10 make 0x710 (a candidate's and the gateway's request) a reply ID.
         (0x700, 0x710, 0x10),
         // Outside the diagnostic IDs, or the broadcast.
         (0x6FF, 0x700, 0x6A),
+        (0x6FF, 0x701, 0xE0),
         (0x7DF, 0x7DF, 0x01),
+        (0x7DF, 0x7E6, 0x08),
         (0x7A0, 0x7A0, 0x60),
+        // Its one ID, or both, would be answered on the broadcast ID or are it.
+        (0x7D7, 0x7D7, 0x08),
+        (0x7DE, 0x7DF, 0x01),
+        // Each ID its own reply ID.
+        (0x700, 0x707, 0x00),
         // The OBD-II reply IDs.
         (0x7E8, 0x7E8, 0x01),
         // The gateway's request ID with another reply ID.
@@ -805,6 +812,127 @@ fn rejects_a_discovery_range_that_would_send_on_a_reply_id() {
         Profile::from_toml(&with_discovery(0x769, 0x700, 0x6A)).unwrap_err(),
         ProfileError::DiscoveryRange
     );
+}
+
+// An engine at 0x7E0/0x7E8 and a discovery range: no other listed module.
+fn candidates_of(first: u32, last: u32, offset: u32) -> Vec<ModuleIds> {
+    let profile = Profile::from_toml(&format!(
+        "{MINIMAL}\n[discovery]\nfirst_request_id = {first}\nlast_request_id = {last}\n\
+         reply_offset = {offset}\n"
+    ))
+    .unwrap_or_else(|e| panic!("{first:03X}..={last:03X} +{offset:X}: {e}"));
+    profile.narrow_for_discovery(Policy::read_only()).unwrap();
+    profile.candidates()
+}
+
+fn requests(candidates: &[ModuleIds]) -> Vec<u32> {
+    candidates.iter().map(|c| c.request).collect()
+}
+
+#[test]
+fn a_range_with_replies_inside_it_asks_no_reply_id() {
+    // Toyota's modules answer at +8.
+    let toyota = candidates_of(0x700, 0x7F7, 0x8);
+    assert!(toyota.iter().all(|c| c.reply == c.request + 8));
+    let want: Vec<u32> = (0x700..=0x7F7)
+        .filter(|id| id & 0x8 == 0 && *id != 0x7D7)
+        .collect();
+    assert_eq!(want.len(), 127);
+    assert_eq!(requests(&toyota), want);
+
+    // The range's first ID says which IDs are requests.
+    assert_eq!(
+        requests(&candidates_of(0x708, 0x71F, 0x8)),
+        (0x708..=0x70F).chain(0x718..=0x71F).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        requests(&candidates_of(0x700, 0x705, 0x1)),
+        [0x700, 0x702, 0x704]
+    );
+    assert_eq!(
+        requests(&candidates_of(0x700, 0x70E, 0x7)),
+        [0x700, 0x701, 0x702, 0x703, 0x704, 0x705, 0x706, 0x70E]
+    );
+    // The last ID before the first reply ID, that ID, and one ID alone.
+    assert_eq!(candidates_of(0x700, 0x707, 0x8).len(), 8);
+    assert_eq!(candidates_of(0x700, 0x708, 0x8).len(), 8);
+    assert_eq!(requests(&candidates_of(0x7B0, 0x7B0, 0x8)), [0x7B0]);
+}
+
+#[test]
+fn a_candidate_answered_on_the_broadcast_id_is_left_out() {
+    // 0x7D7 would be answered on 0x7DF, which isn't asked either.
+    assert_eq!(
+        requests(&candidates_of(0x7D6, 0x7DF, 0x8)),
+        [0x7D6, 0x7D9, 0x7DA, 0x7DB, 0x7DC, 0x7DD]
+    );
+    assert_eq!(requests(&candidates_of(0x774, 0x775, 0x6A)), [0x774]);
+}
+
+#[test]
+fn a_listed_module_that_answers_as_a_candidate_does_may_be_in_the_range() {
+    // The gateway's 0x77A is where the candidate 0x710 answers: the same module.
+    let profile = Profile::from_toml(&with_discovery(0x70E, 0x77A, 0x6A)).unwrap();
+    assert_eq!(
+        requests(&profile.candidates()),
+        (0x70E..=0x777)
+            .filter(|id| *id != 0x775 && *id != 0x776)
+            .collect::<Vec<_>>()
+    );
+    // 0x700 would be answered on the gateway's request ID, so it isn't asked, and 0x710 is.
+    let toml = format!(
+        "{MINIMAL}\n[[module]]\nname = \"gateway\"\nrequest_id = 0x710\nresponse_id = 0x720\n\
+         protocol = \"uds\"\n\n[discovery]\nfirst_request_id = 0x700\nlast_request_id = 0x710\n\
+         reply_offset = 0x10\n"
+    );
+    let profile = Profile::from_toml(&toml).unwrap();
+    assert_eq!(
+        requests(&profile.candidates()),
+        (0x701..=0x710).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn rejects_a_wide_range_after_one_with_replies_inside_it() {
+    // The first pass asks 0x700..=0x707 and hears 0x708..=0x70F, so nothing checked 0x710.
+    for wide_last in [0x710, 0x717] {
+        assert_eq!(
+            Profile::from_toml(&with_wide_discovery(0x700, 0x70F, 0x8, wide_last)).unwrap_err(),
+            ProfileError::WideDiscoveryRange
+        );
+    }
+    assert!(Profile::from_toml(&with_wide_discovery(0x700, 0x707, 0x8, 0x70F)).is_ok());
+    // A listed module's request ID at the range's end, where 0x700 would be answered: no ID is
+    // skipped as a reply ID.
+    let toml = format!(
+        "{}\n[[module]]\nname = \"mmi\"\nrequest_id = 0x76A\nresponse_id = 0x7D4\nprotocol = \"uds\"\n",
+        with_wide_discovery(0x700, 0x76A, 0x6A, 0x795)
+    );
+    assert!(Profile::from_toml(&toml).is_ok());
+}
+
+proptest! {
+    // Whatever the range, one that loads asks no ID that a candidate or a listed module answers on.
+    #[test]
+    fn no_range_that_loads_asks_a_reply_id(
+        first in 0x6F0u32..=0x800, length in 0u32..=0x110, offset in 0u32..=0x110,
+    ) {
+        if let Ok(profile) = Profile::from_toml(&with_discovery(first, first + length, offset)) {
+            let candidates = profile.candidates();
+            let replies: Vec<u32> = candidates
+                .iter()
+                .map(|c| c.reply)
+                .chain(profile.modules.iter().map(|m| m.response_id))
+                .chain([0x7DF])
+                .collect();
+            for candidate in &candidates {
+                prop_assert!((first..=first + length).contains(&candidate.request));
+                prop_assert_eq!(candidate.reply, candidate.request + offset);
+                prop_assert!(!replies.contains(&candidate.request), "{:03X}", candidate.request);
+            }
+            prop_assert!(profile.narrow_for_discovery(Policy::read_only()).is_ok());
+        }
+    }
 }
 
 #[test]

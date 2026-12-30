@@ -3027,7 +3027,7 @@ fn patient_candidates(
     for &id in ids {
         let Some(&candidate) = candidates.iter().find(|c| c.request == id) else {
             return Err(format!(
-                "--patient-ids: {id:03X} isn't in {name}'s discovery range"
+                "--patient-ids: {id:03X} isn't a request ID that {name}'s discovery asks"
             ));
         };
         if patient.contains(&candidate) {
