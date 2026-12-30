@@ -142,10 +142,16 @@ guess.
 
 On the A7 only six modules' addresses are confirmed by this list, each slot's request ID matching the module's (brakes
 `03`, acc `13`, acc 2 `8B`, sensor cluster `3B`, steering `44`, image processing `8E`). The airbag `15`, climate `08`,
-parking brake `53`, headlight range `55`, tire pressure `65`, camera `6C` and rear lid `6D` are each the module's own
-claim: the list has the address but no request ID for its slot, so each was matched by the name the module gave at its
-CAN ID (#231). Car session 12 (#334) read each module's F197 and F19E at that CAN ID, and they match the module the profile names. The head-up
-display's `82` comes from an Audi bulletin.
+rear climate `28`, parking brake `53`, headlight range `55`, top view `6C`, rear lid `6D`, night vision `84`, camera `85`,
+belt tensioners `8F` and `90` and scr `AC` are each the module's own claim: the list has the address but no request ID for
+its slot, so each was matched by the name the module gave at its CAN ID (#231). For the airbag, climate, parking brake,
+headlight range and rear lid, car session 12 (#334) read F197 and F19E at that CAN ID again, and they match the module the
+profile names. The head-up display's `82` comes from an Audi bulletin.
+
+Other sources agree on all twelve. A VCDS scan prints F197 as the component and F19E as the ASAM dataset, and the names the
+A7 gives are at the same address in a [2014 S7](https://audizine.com/threads/2014-s7-auto-scan.788489/) (all but `84` and
+`AC`) and in a [2017 A6](https://forums.ross-tech.com/index.php?threads/20559/) (`AC`). Night vision's `84` is in an
+[Audi bulletin](https://static.nhtsa.gov/odi/tsbs/2019/MC-10159810-0001.pdf) for the A6 and A7 (J853).
 
 ## Narrowing the policy
 

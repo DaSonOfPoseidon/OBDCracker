@@ -1898,12 +1898,12 @@ fn sim_scan_compares_the_gateways_list_with_the_modules_that_answered() {
         .lines()
         .find(|l| l.starts_with("gateway lists "))
         .unwrap_or_else(|| panic!("no gateway list in:\n{stdout}"));
-    // The profile's VAG addresses 01, 02, 19, 82, 17, 03, 13, 8B, 3B, 44, 8E, 15, 08, 53, 55, 65, 6C
-    // and 6D answer; the gateway lists 17 and 03 twice, so each counts for both of its slots.
+    // The profile's VAG addresses 01, 02, 19, 82, 17, 03, 13, 8B, 3B, 44, 8E, 15, 08, 28, 53, 55, 6C,
+    // 6D, 84, 85, 8F, 90 and AC answer; the gateway lists 17 and 03 twice, so each counts for both of its slots.
     // The profile's 29 TP2.0 addresses aren't probed without --discover-tp20, so they're not tried.
     assert_eq!(
         summary,
-        "gateway lists 73 installed modules: 20 found, 29 not tried, 24 not in profile"
+        "gateway lists 73 installed modules: 25 found, 29 not tried, 19 not in profile"
     );
     // The A7 profile has no module for 22 (request 0x71D) or 34 (request 0x755), and 05 is one of its TP2.0 addresses.
     for line in [
@@ -1915,7 +1915,8 @@ fn sim_scan_compares_the_gateways_list_with_the_modules_that_answered() {
     }
     // The modules the profile gives an address no longer show up as not in profile.
     for address in [
-        "03", "13", "3B", "44", "8B", "8E", "08", "15", "53", "55", "65", "6C", "6D",
+        "03", "13", "3B", "44", "8B", "8E", "08", "15", "28", "53", "55", "6C", "6D", "84", "85",
+        "8F", "90", "AC",
     ] {
         let prefix = format!("  {address} not in profile");
         assert!(
@@ -1961,7 +1962,7 @@ fn sim_scan_with_tp20_discovery_calls_the_listed_addresses_it_tried_silent() {
         stdout
             .lines()
             .any(|l| l
-                == "gateway lists 73 installed modules: 20 found, 29 silent, 24 not in profile"),
+                == "gateway lists 73 installed modules: 25 found, 29 silent, 19 not in profile"),
         "{stdout}"
     );
     assert!(stdout.lines().any(|l| l == "  05 silent"), "{stdout}");
