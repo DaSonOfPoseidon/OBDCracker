@@ -13,11 +13,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use obdcracker_core::isotp::{Addressing, Frame, Segmenter, Step};
-use obdcracker_safety::{Policy, Protocol, Target};
+use obdcracker_safety::{ModuleIds, Policy, Protocol, Target};
 use obdcracker_sim::SimBus;
 use obdcracker_transport::socketcan::{BitrateCheck, Mode, Options, SocketCan};
 use obdcracker_transport::tp20::{self, Answer, ChannelSession, Disconnect};
-use obdcracker_transport::{Error, Expect, Timing, Transport, exchange};
+use obdcracker_transport::{Error, Expect, Response, Timing, Transport, exchange};
 use socketcan::{CanSocket, Socket};
 
 const PAD: u8 = 0xAA;
@@ -545,14 +545,15 @@ fn run_tp20_car(mut socket: CanSocket, stop: &AtomicBool, seen: &Seen) {
     }
 }
 
-struct Tp20Car {
+// A module written out frame by frame in this file, on the other end.
+struct WrittenCar {
     stop: Arc<AtomicBool>,
     seen: Seen,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Tp20Car {
-    fn start() -> Self {
+impl WrittenCar {
+    fn start(run: fn(CanSocket, &AtomicBool, &Seen)) -> Self {
         let socket = side_socket();
         socket
             .set_read_timeout(Some(Duration::from_millis(20)))
@@ -561,7 +562,7 @@ impl Tp20Car {
         let seen: Seen = Arc::default();
         let thread = {
             let (stop, seen) = (stop.clone(), seen.clone());
-            std::thread::spawn(move || run_tp20_car(socket, &stop, &seen))
+            std::thread::spawn(move || run(socket, &stop, &seen))
         };
         Self {
             stop,
@@ -577,7 +578,7 @@ impl Tp20Car {
     }
 }
 
-impl Drop for Tp20Car {
+impl Drop for WrittenCar {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
@@ -590,7 +591,7 @@ impl Drop for Tp20Car {
 #[ignore = "needs the vcan0 interface: the vcan CI job runs it with --ignored"]
 fn a_tp20_session_over_vcan_puts_every_frame_on_the_bus_at_its_own_length() {
     let _one = exclusive();
-    let car = Tp20Car::start();
+    let car = WrittenCar::start(run_tp20_car);
     let mut session = SocketCan::open(&Options::new(interface())).unwrap();
     let policy = Policy::read_only().narrowed_to_tp20(&[0x01]);
     // A generous wait: the CI runner is slow, and what is checked is the frames.
@@ -625,7 +626,7 @@ fn a_tp20_session_over_vcan_puts_every_frame_on_the_bus_at_its_own_length() {
 #[ignore = "needs the vcan0 interface: the vcan CI job runs it with --ignored"]
 fn tp20_discovery_over_vcan_finds_the_module_and_closes_its_channel() {
     let _one = exclusive();
-    let car = Tp20Car::start();
+    let car = WrittenCar::start(run_tp20_car);
     let mut session = SocketCan::open(&Options::new(interface())).unwrap();
     let policy = Policy::read_only().narrowed_to_tp20(&[0x01, 0x02]);
     let timing = Timing {
@@ -654,7 +655,7 @@ fn tp20_discovery_over_vcan_finds_the_module_and_closes_its_channel() {
 #[ignore = "needs the vcan0 interface: the vcan CI job runs it with --ignored"]
 fn a_listen_only_session_over_vcan_puts_no_tp2_0_frame_on_the_bus() {
     let _one = exclusive();
-    let car = Tp20Car::start();
+    let car = WrittenCar::start(run_tp20_car);
     let mut options = Options::new(interface());
     options.mode = Mode::ListenOnly;
     let mut session = SocketCan::open(&options).unwrap();
@@ -669,4 +670,90 @@ fn a_listen_only_session_over_vcan_puts_no_tp2_0_frame_on_the_bus() {
     std::thread::sleep(Duration::from_millis(100));
     let heard = car.stop();
     assert!(heard.is_empty(), "{heard:x?}");
+}
+
+// --- ISO-TP extended addressing (#112) ---
+
+// The module at 0x2A behind 0x750, written out frame by frame here and not segmented by our own
+// code, so the address byte is checked against a second reading of the layout
+// (docs/safety.md#addressing). Another module's frames come with it on 0x758.
+fn run_sub_addressed_car(mut socket: CanSocket, stop: &AtomicBool, seen: &Seen) {
+    let send = |socket: &mut CanSocket, data: [u8; 8]| {
+        socket.write_all(&raw_frame(0x758, &data)).unwrap();
+    };
+    while !stop.load(Ordering::SeqCst) {
+        let Some((id, data)) = read_one(&mut socket) else {
+            continue;
+        };
+        seen.lock().unwrap().push((id, data.clone()));
+        match (id, data.as_slice()) {
+            // The request's first frame: another module's overflow, then our flow control.
+            (0x750, [0x2A, 0x10, ..]) => {
+                send(&mut socket, [0x40, 0x32, 0x00, 0x00, PAD, PAD, PAD, PAD]);
+                send(&mut socket, [0x2A, 0x30, 0x00, 0x00, PAD, PAD, PAD, PAD]);
+            }
+            // The last of the request: the reply's first frame, after another module's.
+            (0x750, [0x2A, 0x21, ..]) => {
+                send(&mut socket, [0x40, 0x03, 0x7F, 0x22, 0x78, PAD, PAD, PAD]);
+                send(
+                    &mut socket,
+                    [0x2A, 0x10, 0x0F, 0x62, 0xF1, 0x87, 0x31, 0x32],
+                );
+            }
+            (0x750, [0x2A, 0x30, ..]) => {
+                send(
+                    &mut socket,
+                    [0x2A, 0x21, 0x33, 0x34, 0xF1, 0x89, 0x35, 0x36],
+                );
+                send(&mut socket, [0x40, 0x22, 1, 2, 3, 4, 5, 6]);
+                send(&mut socket, [0x2A, 0x22, 0xF1, 0x90, 0x37, 0x38, PAD, PAD]);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the vcan0 interface: the vcan CI job runs it with --ignored"]
+fn a_sub_addressed_exchange_over_vcan_puts_the_address_in_every_frame() {
+    let _one = exclusive();
+    let car = WrittenCar::start(run_sub_addressed_car);
+    let mut session = SocketCan::open(&Options::new(interface())).unwrap();
+    let request = Policy::read_only()
+        .narrowed_to(&[ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: Some(0x2A),
+        }])
+        .unwrap()
+        .approve(
+            Protocol::Uds,
+            Target::physical_extended(0x750, 0x2A),
+            &[0x22, 0xF1, 0x87, 0xF1, 0x89, 0xF1, 0x90],
+        )
+        .unwrap();
+    // A generous wait: the CI runner is slow, and what is checked is the frames.
+    let timing = Timing {
+        p2: Duration::from_millis(500),
+        ..Timing::default()
+    };
+    let replies = exchange(&mut session, &request, Expect::Module(0x758), timing).unwrap();
+    drop(session);
+    let heard = car.stop();
+    let reply = vec![
+        0x62, 0xF1, 0x87, 0x31, 0x32, 0x33, 0x34, 0xF1, 0x89, 0x35, 0x36, 0xF1, 0x90, 0x37, 0x38,
+    ];
+    assert_eq!(
+        replies,
+        [Response::new(0x758, reply).with_address(Some(0x2A))]
+    );
+    // The request in two frames and one flow control, each behind the address.
+    assert_eq!(
+        heard,
+        [
+            (0x750, vec![0x2A, 0x10, 0x07, 0x22, 0xF1, 0x87, 0xF1, 0x89]),
+            (0x750, vec![0x2A, 0x21, 0xF1, 0x90, PAD, PAD, PAD, PAD]),
+            (0x750, vec![0x2A, 0x30, 0x00, 0x00, PAD, PAD, PAD, PAD]),
+        ]
+    );
 }
