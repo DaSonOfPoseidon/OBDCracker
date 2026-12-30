@@ -713,16 +713,19 @@ fn a_discovery_range_lists_each_candidate_and_its_reply_id() {
         [
             ModuleIds {
                 request: 0x70E,
-                reply: 0x778
+                reply: 0x778,
+                address: None,
             },
             ModuleIds {
                 request: 0x70F,
-                reply: 0x779
+                reply: 0x779,
+                address: None,
             },
             // A listed module may be a candidate too, with its own reply ID.
             ModuleIds {
                 request: 0x710,
-                reply: 0x77A
+                reply: 0x77A,
+                address: None,
             },
         ]
     );
@@ -970,6 +973,7 @@ fn wide_candidates_skip_every_known_request_and_reply_id() {
     let found = [ModuleIds {
         request: 0x705,
         reply: 0x76F,
+        address: None,
     }];
     let wide = profile.wide_candidates(&found);
     let requests: Vec<u32> = wide.iter().map(|c| c.request).collect();
@@ -1003,6 +1007,7 @@ fn a_wide_discovery_policy_allows_wide_candidates_and_what_was_found() {
     let found = [ModuleIds {
         request: 0x705,
         reply: 0x76F,
+        address: None,
     }];
     let mut extra = found.to_vec();
     extra.extend(profile.wide_candidates(&found));
@@ -1045,6 +1050,7 @@ fn recheck_candidates_are_the_silent_first_pass_ids_whose_reply_the_wide_pass_wo
     let found = [ModuleIds {
         request: 0x705,
         reply: 0x76F,
+        address: None,
     }];
     let recheck = profile.recheck_candidates(&found);
     let wide = profile.wide_candidates(&found);
@@ -1059,7 +1065,8 @@ fn recheck_candidates_are_the_silent_first_pass_ids_whose_reply_the_wide_pass_wo
     // 0x709's reply, 0x773, is where VW's MQB MMI answers.
     assert!(recheck.contains(&ModuleIds {
         request: 0x709,
-        reply: 0x773
+        reply: 0x773,
+        address: None,
     }));
     // The module found answers on 0x76F, so the wide pass skips it and there's nothing to recheck.
     assert!(!recheck.iter().any(|c| c.request == 0x705));
@@ -1087,7 +1094,8 @@ fn a_module_listed_in_the_wide_range_keeps_the_first_pass_off_its_request_id() {
     let wide = profile.wide_candidates(&[]);
     assert!(wide.contains(&ModuleIds {
         request: 0x773,
-        reply: 0x7DD
+        reply: 0x7DD,
+        address: None,
     }));
     profile.narrow_for_discovery(Policy::read_only()).unwrap();
 }
@@ -1184,6 +1192,7 @@ fn a_29_bit_discovery_range_lists_each_candidate_and_its_reply_id() {
         [0x17FC_0000, 0x17FC_0001, 0x17FC_0002].map(|request| ModuleIds {
             request,
             reply: request + 0x2_0000,
+            address: None,
         })
     );
     assert_eq!(profile.candidates(), Vec::<ModuleIds>::new());
@@ -1250,6 +1259,7 @@ fn the_a7_profile_has_a_29_bit_discovery_range_over_vags_ids() {
         ModuleIds {
             request: 0x17FC_005F,
             reply: 0x17FE_005F,
+            address: None,
         }
     );
 }
@@ -1811,4 +1821,150 @@ fn a_toml_error_quotes_tabs_and_windows_line_ends_as_written() {
     let text = "name = \"test car\"\r\n\tbitrate = x\r\n";
     let message = Profile::from_toml(text).unwrap_err().to_string();
     assert!(message.contains("\tbitrate = x\n"), "{message:?}");
+}
+
+// Two modules behind one Toyota ID (the extended addresses are opendbc's), and a plain engine.
+const SUB_ADDRESSED: &str = r#"
+name = "modules behind one ID"
+bitrate = 500000
+
+[[module]]
+name = "radar"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x0F
+
+[[module]]
+name = "camera"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x6D
+
+[[module]]
+name = "engine"
+request_id = 0x7E0
+response_id = 0x7E8
+protocol = "uds"
+"#;
+
+fn sub_addressed_discovering(first: u32, last: u32, offset: u32) -> Profile {
+    let toml = format!(
+        "{SUB_ADDRESSED}\n[discovery]\nfirst_request_id = {first}\nlast_request_id = {last}\n\
+         reply_offset = {offset}\n"
+    );
+    Profile::from_toml(&toml)
+        .unwrap_or_else(|e| panic!("{first:03X}..={last:03X} +{offset:X}: {e}"))
+}
+
+fn approves(policy: &Policy, target: Target) -> bool {
+    policy
+        .approve(
+            obdcracker_safety::Protocol::Uds,
+            target,
+            &[0x22, 0xF1, 0x87],
+        )
+        .is_ok()
+}
+
+#[test]
+fn a_profile_narrows_to_each_modules_sub_address() {
+    let profile = Profile::from_toml(SUB_ADDRESSED).unwrap();
+    for policy in [
+        profile.narrow(Policy::read_only()).unwrap(),
+        profile.narrow_for_discovery(Policy::read_only()).unwrap(),
+    ] {
+        for address in [0x0F, 0x6D] {
+            assert!(approves(&policy, Target::physical_extended(0x750, address)));
+        }
+        for target in [
+            Target::Physical(0x750),
+            Target::physical_extended(0x750, 0x2A),
+            Target::physical_extended(0x7E0, 0x0F),
+        ] {
+            assert!(!approves(&policy, target), "{target:?}");
+        }
+        assert!(approves(&policy, Target::Physical(0x7E0)));
+    }
+}
+
+#[test]
+fn a_profile_refuses_a_sub_address_the_policy_refuses() {
+    for address in [0x01, 0x05, 0x07] {
+        let toml = SUB_ADDRESSED.replace("0x6D", &format!("0x{address:02X}"));
+        let error = Profile::from_toml(&toml).unwrap_err();
+        assert_eq!(
+            error,
+            ProfileError::ExtendedAddress {
+                module: "camera".into(),
+                address,
+            }
+        );
+        assert!(error.to_string().contains("camera"), "{error}");
+    }
+    for address in [0x00, 0x08, 0xFF] {
+        let toml = SUB_ADDRESSED.replace("0x6D", &format!("0x{address:02X}"));
+        assert!(Profile::from_toml(&toml).is_ok(), "{address:02X}");
+    }
+    let mut hand_built = Profile::from_toml(SUB_ADDRESSED).unwrap();
+    hand_built.modules[0].extended_address = Some(0x04);
+    assert!(hand_built.narrow(Policy::read_only()).is_err());
+    assert!(matches!(
+        hand_built.validate(),
+        Err(ProfileError::ExtendedAddress { address: 0x04, .. })
+    ));
+}
+
+#[test]
+fn a_discovery_range_passes_over_sub_addressed_ids() {
+    let profile = sub_addressed_discovering(0x700, 0x7F7, 0x8);
+    let want: Vec<u32> = (0x700..=0x7F7)
+        .filter(|id| id & 0x8 == 0 && ![0x750, 0x7D7].contains(id))
+        .collect();
+    assert_eq!(requests(&profile.candidates()), want);
+    let policy = profile.narrow_for_discovery(Policy::read_only()).unwrap();
+    assert!(approves(&policy, Target::physical_extended(0x750, 0x0F)));
+    for target in [Target::Physical(0x750), Target::Physical(0x758)] {
+        assert!(!approves(&policy, target), "{target:?}");
+    }
+}
+
+#[test]
+fn no_candidate_is_asked_on_or_answers_on_a_sub_addressed_id() {
+    // A range that starts on the shared reply ID.
+    assert_eq!(
+        requests(&sub_addressed_discovering(0x758, 0x767, 0x8).candidates()),
+        (0x759..=0x760).collect::<Vec<_>>()
+    );
+    // 0x740 and 0x748 would be answered on 0x750 and 0x758.
+    assert_eq!(
+        requests(&sub_addressed_discovering(0x740, 0x75F, 0x10).candidates()),
+        (0x741..=0x747).chain(0x749..=0x74F).collect::<Vec<_>>()
+    );
+    // Nothing to ask is no error.
+    assert_eq!(
+        sub_addressed_discovering(0x750, 0x750, 0x8).candidates(),
+        []
+    );
+}
+
+#[test]
+fn the_wide_pass_passes_over_sub_addressed_ids() {
+    let toml = format!(
+        "{SUB_ADDRESSED}\n[discovery]\nfirst_request_id = 0x700\nlast_request_id = 0x73F\n\
+         reply_offset = 0x40\nwide_last_request_id = 0x77F\n"
+    );
+    let profile = Profile::from_toml(&toml).unwrap();
+    let skipping = |range: std::ops::RangeInclusive<u32>, skipped: [u32; 2]| {
+        range.filter(|id| !skipped.contains(id)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        requests(&profile.candidates()),
+        skipping(0x700..=0x73F, [0x710, 0x718])
+    );
+    assert_eq!(
+        requests(&profile.wide_candidates(&[])),
+        skipping(0x740..=0x77F, [0x750, 0x758])
+    );
 }

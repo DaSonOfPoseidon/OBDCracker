@@ -78,6 +78,7 @@ fn candidates() -> Vec<ModuleIds> {
         .map(|request| ModuleIds {
             request,
             reply: request + 0x6A,
+            address: None,
         })
         .collect()
 }
@@ -140,6 +141,7 @@ fn every_request_is_approved_before_any_is_sent() {
         .narrowed_to(&[ModuleIds {
             request: 0x714,
             reply: 0x77E,
+            address: None,
         }])
         .unwrap();
     for (policy, rejection) in [
@@ -194,10 +196,12 @@ fn a_patient_pass_waits_longer_and_always_ends_patience() {
         ModuleIds {
             request: 0x709,
             reply: 0x773,
+            address: None,
         },
         ModuleIds {
             request: 0x70A,
             reply: 0x774,
+            address: None,
         },
     ];
     let policy = Policy::read_only().narrowed_to(&candidates).unwrap();
@@ -245,4 +249,24 @@ fn a_patient_pass_waits_longer_and_always_ends_patience() {
         "{error:?}"
     );
     assert_eq!(car.sent, ["patient Some(5s)", "patient None"]);
+}
+
+// A `Found` has no address, so a sub-addressed module could only be listed as a plain one.
+#[test]
+fn a_sub_addressed_candidate_is_refused_with_nothing_sent() {
+    let candidates = [ModuleIds {
+        request: 0x7E0,
+        reply: 0x7E8,
+        address: Some(0x2A),
+    }];
+    let narrowed = Policy::read_only().narrowed_to(&candidates).unwrap();
+    // The bare policy would approve a plain read of 0x7E0.
+    for policy in [Policy::read_only(), narrowed] {
+        let mut car = Car::new(car);
+        assert_eq!(
+            discover(&mut car, &policy, &candidates, TIMING),
+            Err(FingerprintError::Rejected(Rejection::WrongTarget))
+        );
+        assert_eq!(car.sent, Vec::<String>::new());
+    }
 }

@@ -70,6 +70,16 @@ pub enum Target {
     Tp20Setup(u8),
     /// An open VW TP2.0 channel: the 11-bit ID the module gave the tester to send on.
     Tp20Channel(u32),
+    /// One of the modules behind an 11-bit request ID that they share, told apart by the ISO-TP
+    /// extended address: the first data byte of every frame to it and from it. No transport can
+    /// send to one yet. See
+    /// [`docs/safety.md#addressing`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/safety.md#addressing).
+    PhysicalExtended {
+        /// The CAN ID the request is sent to.
+        id: u32,
+        /// The module's extended-address byte.
+        address: u8,
+    },
 }
 
 impl Target {
@@ -84,13 +94,37 @@ impl Target {
         }
     }
 
+    /// The target for the module at extended address `address` behind the 11-bit request ID
+    /// `id`. [`Policy::approve`] refuses it unless the policy is narrowed to that module, and
+    /// always for an address from 0x01 to 0x07.
+    #[must_use]
+    pub fn physical_extended(id: u32, address: u8) -> Self {
+        Self::PhysicalExtended { id, address }
+    }
+
+    /// The ISO-TP extended-address byte of a [`Target::PhysicalExtended`], else `None`.
+    #[must_use]
+    pub fn extended_address(self) -> Option<u8> {
+        match self {
+            Self::PhysicalExtended { address, .. } => Some(address),
+            Self::ObdFunctional
+            | Self::Physical(_)
+            | Self::Physical29(_)
+            | Self::Tp20Setup(_)
+            | Self::Tp20Channel(_) => None,
+        }
+    }
+
     /// The CAN ID the request is sent to.
     #[must_use]
     pub fn can_id(self) -> u32 {
         match self {
             Self::ObdFunctional => OBD_FUNCTIONAL_ID,
             Self::Tp20Setup(_) => tp20::SETUP_ID,
-            Self::Physical(id) | Self::Physical29(id) | Self::Tp20Channel(id) => id,
+            Self::Physical(id)
+            | Self::Physical29(id)
+            | Self::Tp20Channel(id)
+            | Self::PhysicalExtended { id, .. } => id,
         }
     }
 
@@ -111,7 +145,8 @@ pub enum Rejection {
     /// Not on the allowlist, malformed, or empty.
     NotAllowed,
     /// The target isn't allowed for the request: see [`docs/safety.md#addressing`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/safety.md#addressing). Once the policy is
-    /// narrowed ([`Policy::narrowed_to`]), any ID that isn't a module's request ID is one too.
+    /// narrowed ([`Policy::narrowed_to`]), anything but a module's request ID, with that module's
+    /// extended address or none as it has, is one too.
     WrongTarget,
 }
 
@@ -136,14 +171,18 @@ impl std::fmt::Display for Rejection {
 
 impl std::error::Error for Rejection {}
 
-/// A module's request and reply CAN IDs, as a vehicle profile gives them: both 11-bit (up to
-/// 0x7FF) or both 29-bit (above it, see [`Target::physical`]).
+/// Where a module is, as a vehicle profile gives it: its request and reply CAN IDs, both 11-bit
+/// (up to 0x7FF) or both 29-bit (above it, see [`Target::physical`]), and its extended address if
+/// other modules share them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModuleIds {
     /// The CAN ID requests are sent to.
     pub request: u32,
     /// The CAN ID the module answers on.
     pub reply: u32,
+    /// The ISO-TP extended-address byte, on 11-bit IDs only. `None` for a module its CAN IDs
+    /// alone pick out.
+    pub address: Option<u8>,
 }
 
 /// Why [`Policy::narrowed_to`] refused a list of modules.
@@ -157,6 +196,12 @@ pub enum NarrowingError {
     RequestIsReply(u32),
     /// A request ID with two different reply IDs.
     AmbiguousReply(u32),
+    /// An extended address from 0x01 to 0x07, which the policy refuses anyway.
+    Address(u8),
+    /// An extended address on a 29-bit request ID.
+    AddressOn29Bit(u32),
+    /// A request ID used both with and without an extended address.
+    MixedAddressing(u32),
 }
 
 impl std::fmt::Display for NarrowingError {
@@ -170,6 +215,19 @@ impl std::fmt::Display for NarrowingError {
             Self::AmbiguousReply(id) => {
                 write!(f, "request ID 0x{id:03X} has two different reply IDs")
             }
+            Self::Address(address) => {
+                write!(f, "0x{address:02X} can't be an extended address")
+            }
+            Self::AddressOn29Bit(id) => {
+                write!(
+                    f,
+                    "29-bit request ID 0x{id:08X} can't take an extended address"
+                )
+            }
+            Self::MixedAddressing(id) => write!(
+                f,
+                "request ID 0x{id:03X} is used both with and without an extended address"
+            ),
         }
     }
 }
@@ -265,20 +323,31 @@ impl Policy {
     }
 
     /// Narrows the policy to a car's modules, as its vehicle profile lists them: a physical
-    /// request must then go to one of their request IDs, and never to any of their reply IDs.
-    /// Everything the policy refused before, it still refuses; the broadcast is unaffected.
+    /// request must then go to one of their request IDs, with that module's extended address or
+    /// none as it has, and never to any of their reply IDs. Everything the policy refused before,
+    /// it still refuses; the broadcast is unaffected.
     ///
     /// Narrowing again narrows further: a request must then fit both lists.
     ///
     /// # Errors
     ///
-    /// A request ID the policy refuses anyway, a reply ID it can't be ([`NarrowingError::Reply`]),
-    /// an ID that is both a request ID and a reply ID, or a request ID with two reply IDs.
+    /// An extended address from 0x01 to 0x07, a request ID the policy refuses anyway, an extended
+    /// address on a 29-bit ID, a reply ID it can't be ([`NarrowingError::Reply`]), an ID that is
+    /// both a request ID and a reply ID, or a request ID with two reply IDs or used both with and
+    /// without an extended address.
     pub fn narrowed_to(self, modules: &[ModuleIds]) -> Result<Self, NarrowingError> {
         for module in modules {
+            if let Some(address) = module.address
+                && reads_as_a_length(address)
+            {
+                return Err(NarrowingError::Address(address));
+            }
             let target = Target::physical(module.request);
             if check_target(target, Kind::Physical).is_err() {
                 return Err(NarrowingError::Request(module.request));
+            }
+            if module.address.is_some() && target.is_29_bit() {
+                return Err(NarrowingError::AddressOn29Bit(module.request));
             }
             let reply_ok = if target.is_29_bit() {
                 is_29_bit_reply(module.reply)
@@ -296,6 +365,12 @@ impl Policy {
                 .any(|other| other.request == module.request && other.reply != module.reply)
             {
                 return Err(NarrowingError::AmbiguousReply(module.request));
+            }
+            if modules.iter().any(|other| {
+                other.request == module.request
+                    && other.address.is_some() != module.address.is_some()
+            }) {
+                return Err(NarrowingError::MixedAddressing(module.request));
             }
         }
         let modules = match self.modules {
@@ -540,13 +615,21 @@ impl Policy {
         check_target(target, kind)?;
         let reply = match (target, &self.modules) {
             (Target::ObdFunctional | Target::Tp20Setup(_) | Target::Tp20Channel(_), _) => None,
-            (Target::Physical(id) | Target::Physical29(id), Some(modules)) => Some(
+            (
+                Target::Physical(_) | Target::Physical29(_) | Target::PhysicalExtended { .. },
+                Some(modules),
+            ) => Some(
                 modules
                     .iter()
-                    .find(|module| module.request == id)
+                    .find(|module| {
+                        module.request == target.can_id()
+                            && module.address == target.extended_address()
+                    })
                     .ok_or(Rejection::WrongTarget)?
                     .reply,
             ),
+            // Only a profile says which modules share an ID.
+            (Target::PhysicalExtended { .. }, None) => return Err(Rejection::WrongTarget),
             (Target::Physical(id), None) => OBD_REQUEST_IDS.contains(&id).then(|| id + 8),
             // VAG's reply IDs come from a profile.
             (Target::Physical29(id), None) => {
@@ -603,19 +686,28 @@ const OBD_REQUEST_IDS: core::ops::RangeInclusive<u32> = 0x7E0..=0x7E7;
 const OBD_RESPONSE_IDS: core::ops::RangeInclusive<u32> = 0x7E8..=0x7EF;
 
 fn check_target(target: Target, kind: Kind) -> Result<(), Rejection> {
-    match (target, kind) {
-        (Target::ObdFunctional, Kind::Obd) => Ok(()),
-        // Never a response ID: a request there looks like an ECU's reply to everyone listening.
-        (Target::Physical29(id), _) if is_29_bit_request(id) => Ok(()),
-        (Target::Physical(id), _)
-            if (0x700..=MAX_11_BIT).contains(&id)
-                && id != OBD_FUNCTIONAL_ID
-                && !OBD_RESPONSE_IDS.contains(&id) =>
-        {
-            Ok(())
+    let allowed = match target {
+        Target::ObdFunctional => kind == Kind::Obd,
+        Target::Physical29(id) => is_29_bit_request(id),
+        Target::Physical(id) => is_11_bit_request(id),
+        Target::PhysicalExtended { id, address } => {
+            is_11_bit_request(id) && !reads_as_a_length(address)
         }
-        _ => Err(Rejection::WrongTarget),
-    }
+        // Only the policy's own TP2.0 builders use these.
+        Target::Tp20Setup(_) | Target::Tp20Channel(_) => false,
+    };
+    allowed.then_some(()).ok_or(Rejection::WrongTarget)
+}
+
+// Never a response ID: a request there looks like an ECU's reply to everyone listening.
+fn is_11_bit_request(id: u32) -> bool {
+    (0x700..=MAX_11_BIT).contains(&id) && id != OBD_FUNCTIONAL_ID && !OBD_RESPONSE_IDS.contains(&id)
+}
+
+// Extended addresses that a module on the same ID with normal addressing would read as a single
+// frame's length: `01 04 ..` is OBD-II mode 04, which clears DTCs (docs/safety.md#addressing).
+fn reads_as_a_length(address: u8) -> bool {
+    (0x01..=0x07).contains(&address)
 }
 
 // The UDS and OBD-II allowlist. Returns None for anything not on it, including malformed lengths.

@@ -58,11 +58,25 @@ pub use raw::gsusb;
 pub use raw::socketcan;
 pub use session::{ExtendedSession, Left, S3, SessionError};
 
-/// A reply from one module: the CAN ID it came from and its reassembled payload.
+// For a transport that can't put an extended-address byte in its frames yet (#112). It is called
+// before anything is written to the adapter or the bus, or any setting changes.
+fn refuse_sub_address(request: &Approved) -> Result<(), Error> {
+    if request.target().extended_address().is_some() {
+        return Err(Error::Adapter(
+            "this transport can't send to a sub-addressed module (ISO-TP extended addressing) \
+             yet, so nothing was sent"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// A reply from one module: the CAN ID it came from, its extended address if it has one, and its
+/// reassembled payload.
 ///
 /// Build one with [`Response::new`]; the struct is `#[non_exhaustive]` so it can gain fields.
-/// Two replies are equal when their `source` and `payload` are: [`Response::bus_time`] is a
-/// measurement of when the reply was heard, not part of what was said.
+/// Two replies are equal when their `source`, `address` and `payload` are: [`Response::bus_time`]
+/// is a measurement of when the reply was heard, not part of what was said.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Eq)]
 #[non_exhaustive]
@@ -80,17 +94,37 @@ pub struct Response {
     /// [`docs/elm327.md#when-a-reply-left-the-bus`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/elm327.md#when-a-reply-left-the-bus).
     #[cfg_attr(feature = "serde", serde(skip))]
     pub bus_time: Option<Instant>,
+    /// The ISO-TP extended-address byte the reply's frames started with
+    /// ([`obdcracker_safety::Target::extended_address`]), else `None`. As JSON it is left out
+    /// when `None`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::json::optional_byte"
+        )
+    )]
+    pub address: Option<u8>,
 }
 
 impl Response {
-    /// A reply with no bus time.
+    /// A reply with no extended address and no bus time.
     #[must_use]
     pub fn new(source: u32, payload: Vec<u8>) -> Self {
         Self {
             source,
             payload,
             bus_time: None,
+            address: None,
         }
+    }
+
+    /// This reply with [`Response::address`] set.
+    #[must_use]
+    pub fn with_address(mut self, address: Option<u8>) -> Self {
+        self.address = address;
+        self
     }
 
     /// This reply with [`Response::bus_time`] set.
@@ -103,7 +137,9 @@ impl Response {
 
 impl PartialEq for Response {
     fn eq(&self, other: &Self) -> bool {
-        self.source == other.source && self.payload == other.payload
+        self.source == other.source
+            && self.address == other.address
+            && self.payload == other.payload
     }
 }
 
@@ -137,7 +173,9 @@ impl std::error::Error for Error {}
 
 /// A connection to the bus through one adapter.
 pub trait Transport {
-    /// Sends one approved request. Unapproved bytes can't be passed in.
+    /// Sends one approved request. Unapproved bytes can't be passed in. A target's extended
+    /// address ([`obdcracker_safety::Target::extended_address`]) goes first in every frame's data:
+    /// a transport that can't put it there must refuse the request, writing nothing.
     fn send(&mut self, request: &Approved) -> Result<(), Error>;
     /// Waits up to `timeout` for the next reply.
     fn recv(&mut self, timeout: Duration) -> Result<Response, Error>;

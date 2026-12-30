@@ -16,14 +16,17 @@ const VIN: &[u8] = b"\x49\x02\x01WAUZZZ4G1EN000000";
 const GATEWAY: ModuleIds = ModuleIds {
     request: 0x710,
     reply: 0x77A,
+    address: None,
 };
 const INSTRUMENTS: ModuleIds = ModuleIds {
     request: 0x714,
     reply: 0x77E,
+    address: None,
 };
 const VAG29: ModuleIds = ModuleIds {
     request: 0x17FC_0076,
     reply: 0x17FE_0076,
+    address: None,
 };
 
 fn approve(target: Target, payload: &[u8]) -> Approved {
@@ -3388,6 +3391,7 @@ mod caf0 {
         let ids = ModuleIds {
             request: 0x17FC_0076,
             reply: 0x17FE_0076,
+            address: None,
         };
         let adapter = FakeElm::new(Box::new(|header, _| {
             if header == 0x17FC_0076 {
@@ -4699,6 +4703,7 @@ mod auto_segmenting {
             let ids = ModuleIds {
                 request,
                 reply: request + 8,
+                address: None,
             };
             let mut elm = warmed(adapter(ids, false), None);
             let sent = commands_of(&mut elm, &request_to(ids));
@@ -4715,6 +4720,7 @@ mod auto_segmenting {
         let ids = ModuleIds {
             request: 0x7E1,
             reply: 0x7EF,
+            address: None,
         };
         let mut elm = warmed(adapter(ids, false), None);
         let sent = commands_of(&mut elm, &request_to(ids));
@@ -4728,6 +4734,7 @@ mod auto_segmenting {
         let engine = ModuleIds {
             request: 0x7E0,
             reply: 0x7E8,
+            address: None,
         };
         elm.link_mut().elm.module = Some(Module::new(GATEWAY.request, GATEWAY.reply));
         let sent = commands_of(&mut elm, &request_to(GATEWAY));
@@ -4757,6 +4764,7 @@ mod auto_segmenting {
         let ids = ModuleIds {
             request: 0x7E1,
             reply: 0x7E9,
+            address: None,
         };
         let mut elm = warmed(adapter(ids, false), Some(StnSegmenting::Caf0));
         elm.send(&request_to(ids)).unwrap();
@@ -4831,6 +4839,7 @@ mod stpx_flow_control {
     const ENGINE: ModuleIds = ModuleIds {
         request: 0x7E0,
         reply: 0x7E8,
+        address: None,
     };
     // The commands the driver writes for the default pairs, then the gateway's own.
     const DEFAULT_PAIRS: [&str; 8] = [
@@ -5022,6 +5031,7 @@ mod stpx_flow_control {
         let ids = ModuleIds {
             request: 0x7E1,
             reply: 0x7EF,
+            address: None,
         };
         // The reply is inside the automatic filter (7E8 to 7EF), so only the pair is needed.
         let mut elm = warmed(stn_with(&[ids]), Some(StnSegmenting::Stpx));
@@ -7502,7 +7512,11 @@ mod paced_reads {
     // Two ECUs fit a broadcast even at 9600 baud, so a read that has to fall back works.
     #[test]
     fn a_read_falls_back_to_the_broadcast_when_the_policy_refuses_an_ecus_physical_id() {
-        let module = |request, reply| ModuleIds { request, reply };
+        let module = |request, reply| ModuleIds {
+            request,
+            reply,
+            address: None,
+        };
         for narrowed in [
             // 0x7E1 isn't in the profile.
             vec![module(0x7E0, 0x7E8)],
@@ -7536,6 +7550,7 @@ mod paced_reads {
             .map(|n| ModuleIds {
                 request: 0x7E0 + n,
                 reply: 0x7E8 + n,
+                address: None,
             })
             .collect();
         let policy = Policy::read_only().narrowed_to(&all).unwrap();
@@ -7719,6 +7734,7 @@ mod paced_reads {
         let narrowed = [ModuleIds {
             request: 0x7E0,
             reply: 0x7E8,
+            address: None,
         }];
         let policy = Policy::read_only().narrowed_to(&narrowed).unwrap();
         let mut elm = plain_elm(Fleet::of(2), 9600);
@@ -8122,5 +8138,53 @@ mod bus_time {
             .answering_after(SLOW_READ, Duration::from_millis(1));
         let (reply, _, _) = one_read(link);
         assert_eq!(reply.bus_time, None);
+    }
+}
+
+mod sub_address {
+    use super::*;
+
+    // Toyota's radar, behind the ID its body modules share.
+    fn radar(payload: &[u8]) -> Approved {
+        Policy::read_only()
+            .narrowed_to(&[ModuleIds {
+                request: 0x750,
+                reply: 0x758,
+                address: Some(0x0F),
+            }])
+            .unwrap()
+            .approve(
+                Protocol::Uds,
+                Target::physical_extended(0x750, 0x0F),
+                payload,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn is_refused_before_the_adapter_hears_anything() {
+        // A plain ELM327 and an STN, which send a long request different ways.
+        for sti in [None, Some("STN2232 v5.12.4")] {
+            let mut adapter = car();
+            adapter.sti = sti.map(Into::into);
+            let mut elm = connect(adapter);
+            let before = commands(&elm).to_vec();
+            for payload in [
+                &[0x22, 0xF1, 0x87][..],
+                &[0x22, 0xF1, 0x87, 0xF1, 0x89, 0xF1, 0x90],
+            ] {
+                let refused = elm.send(&radar(payload));
+                assert!(
+                    matches!(&refused, Err(Error::Adapter(why)) if why.contains("sub-addressed")),
+                    "{refused:?}"
+                );
+            }
+            assert_eq!(commands(&elm), before);
+            assert_eq!(elm.link().elm.sent, []);
+            // The driver is still usable.
+            elm.send(&approve(Target::ObdFunctional, &[0x09, 0x02]))
+                .unwrap();
+            assert!(elm.recv(Duration::from_secs(1)).is_ok());
+        }
     }
 }

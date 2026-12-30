@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use obdcracker_safety::{Approved, Policy, Protocol, Target};
+use obdcracker_safety::{Approved, ModuleIds, Policy, Protocol, Target};
 use obdcracker_transport::{Error, Expect, Mock, Response, Timing, Transport, exchange};
 
 const FAST: Timing = Timing {
@@ -583,4 +583,102 @@ fn a_kwp2000_request_is_matched_by_kwp2000_rules() {
     )
     .unwrap();
     assert_eq!(got, [reply(0x7E8, &[0x61, 0x01, 0x02])]);
+}
+
+// Two modules behind Toyota's shared ID (the extended addresses are opendbc's), told apart by the
+// reply's address byte.
+fn radar() -> Approved {
+    Policy::read_only()
+        .narrowed_to(&[ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: Some(0x0F),
+        }])
+        .unwrap()
+        .approve(
+            Protocol::Uds,
+            Target::physical_extended(0x750, 0x0F),
+            &[0x22, 0xF1, 0x90],
+        )
+        .unwrap()
+}
+
+fn behind(address: u8, payload: &[u8]) -> Response {
+    reply(0x758, payload).with_address(Some(address))
+}
+
+#[test]
+fn a_reply_answers_only_from_the_address_that_was_asked() {
+    let other = behind(0x6D, F190);
+    let plain = reply(0x758, F190);
+    let elsewhere = reply(0x759, F190).with_address(Some(0x0F));
+    let own = behind(0x0F, F190);
+    let replies = [other.clone(), plain.clone(), elsewhere, own.clone()];
+    let got = exchange(&mut mock(&replies), &radar(), Expect::Module(0x758), FAST);
+    assert_eq!(got, Ok(vec![own]));
+    let got = exchange(
+        &mut mock(&[other, plain]),
+        &radar(),
+        Expect::Module(0x758),
+        FAST,
+    );
+    assert_eq!(got, Err(Error::Timeout));
+}
+
+#[test]
+fn a_plain_request_is_not_answered_from_an_address() {
+    let vin = approve(Target::Physical(0x7E0), &[0x22, 0xF1, 0x90]);
+    let addressed = reply(0x7E8, F190).with_address(Some(0x00));
+    let got = exchange(
+        &mut mock(std::slice::from_ref(&addressed)),
+        &vin,
+        Expect::Module(0x7E8),
+        FAST,
+    );
+    assert_eq!(got, Err(Error::Timeout));
+    let got = exchange(
+        &mut mock(&[addressed, reply(0x7E8, F190)]),
+        &vin,
+        Expect::Module(0x7E8),
+        FAST,
+    );
+    assert_eq!(got, Ok(vec![reply(0x7E8, F190)]));
+}
+
+#[test]
+fn another_addresss_pending_or_answer_neither_ends_nor_extends_the_wait() {
+    // Its response-pending leaves the wait at P2, with a timeout and not "still pending".
+    let got = exchange(
+        &mut mock(&[behind(0x6D, PENDING)]),
+        &radar(),
+        Expect::Module(0x758),
+        FAST,
+    );
+    assert_eq!(got, Err(Error::Timeout));
+    // Its answer while the asked module is pending is not the answer.
+    let got = exchange(
+        &mut mock(&[
+            behind(0x0F, PENDING),
+            behind(0x6D, F190),
+            behind(0x0F, F190),
+        ]),
+        &radar(),
+        Expect::Module(0x758),
+        FAST,
+    );
+    assert_eq!(got, Ok(vec![behind(0x0F, F190)]));
+    let got = exchange(
+        &mut mock(&[behind(0x0F, PENDING), behind(0x6D, F190)]),
+        &radar(),
+        Expect::Module(0x758),
+        FAST,
+    );
+    assert_eq!(got, Err(Error::StillPending));
+}
+
+#[test]
+fn replies_from_two_addresses_are_not_equal() {
+    assert_ne!(behind(0x0F, F190), behind(0x6D, F190));
+    assert_ne!(behind(0x0F, F190), reply(0x758, F190));
+    assert_eq!(reply(0x758, F190).address, None);
 }

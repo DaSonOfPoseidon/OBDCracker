@@ -3011,6 +3011,7 @@ fn discover_29_bit_modules<T: Transport>(
         .map(|scanned| ModuleIds {
             request: scanned.module.request_id,
             reply: scanned.module.response_id,
+            address: None,
         })
         .collect();
     ids.extend(found.iter().map(module_ids));
@@ -3042,6 +3043,7 @@ fn module_ids(found: &discover::Found) -> ModuleIds {
     ModuleIds {
         request: found.request_id,
         reply: found.response_id,
+        address: None,
     }
 }
 

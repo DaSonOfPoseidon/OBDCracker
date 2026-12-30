@@ -21,8 +21,8 @@ The other files in `crates/obdcracker-sim/fixtures/` aren't built into a car:
 
 ## Checks across the file
 
-- A module named in `[[ecu]]` must be in the profile, listed once, speak UDS and use normal addressing (approved
-  requests carry no extended-address byte yet).
+- A module named in `[[ecu]]` must be in the profile, listed once, speak UDS and use normal addressing (the sim has no
+  modules with an extended address yet, #112).
 - A `[[ecu.did]]` must be a standard identification DID (0xF180..=0xF19F) or listed for that module in the profile.
   A standard DID keeps its ISO 14229-1 format even when the profile lists it. A value that isn't refused must fit its
   format: F190 is a VIN (or a placeholder such as 17 dashes), a text DID isn't only padding. When the profile gives

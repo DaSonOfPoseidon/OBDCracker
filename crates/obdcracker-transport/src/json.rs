@@ -426,6 +426,30 @@ pub mod did_list {
     }
 }
 
+// A reply's extended-address byte, left out of the document when there is none.
+pub(crate) mod optional_byte {
+    use super::{Byte, Deserialize, Deserializer, Serialize, Serializer};
+
+    #[expect(
+        clippy::ref_option,
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's `with` passes a reference"
+    )]
+    pub(crate) fn serialize<S: Serializer>(
+        byte: &Option<u8>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        byte.map(Byte).serialize(serializer)
+    }
+
+    // Only a byte: the writer leaves a missing one out, and never writes `null`.
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u8>, D::Error> {
+        Byte::deserialize(deserializer).map(|byte| Some(byte.0))
+    }
+}
+
 // A decoded PID's value: a finite number, so the document never holds a NaN or infinity that JSON
 // writes as `null` and can't read back.
 pub(crate) mod finite {

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use obdcracker_safety::{Policy, Protocol, Target};
+use obdcracker_safety::{ModuleIds, Policy, Protocol, Target};
 use obdcracker_transport::{DryRun, Error, Transport};
 
 #[test]
@@ -59,4 +59,36 @@ fn writes_a_tp20_channel_frame_as_it_is() {
 #[test]
 fn shows_the_broadcast_path_because_it_has_no_adapter_to_judge() {
     assert!(!DryRun::new(Vec::new()).broadcasts_can_overflow());
+}
+
+#[test]
+fn prints_a_sub_addressed_request_with_the_address_byte_first() {
+    let policy = Policy::read_only()
+        .narrowed_to(&[ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: Some(0x2A),
+        }])
+        .unwrap();
+    let mut dry = DryRun::new(Vec::new());
+    // Six bytes fit one frame behind the address byte; seven don't.
+    for payload in [
+        &[0x22, 0xF1, 0x87][..],
+        &[0x19, 0x04, 0x00, 0x16, 0xA0, 0xFF],
+        &[0x22, 0xF1, 0x87, 0xF1, 0x89, 0xF1, 0x90],
+    ] {
+        let request = policy
+            .approve(
+                Protocol::Uds,
+                Target::physical_extended(0x750, 0x2A),
+                payload,
+            )
+            .unwrap();
+        dry.send(&request).unwrap();
+    }
+    assert_eq!(
+        String::from_utf8(dry.into_inner()).unwrap(),
+        "750 2A 03 22 F1 87\n750 2A 06 19 04 00 16 A0 FF\n\
+         750 2A 10 07 22 F1 87 F1 89\n750 2A 21 F1 90\n"
+    );
 }

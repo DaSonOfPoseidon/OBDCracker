@@ -14,7 +14,8 @@ const ASSUMED_FLOW_CONTROL: FlowControl = FlowControl {
 
 /// Writes the CAN frames each request would put on the bus, one per line, and never opens a device.
 /// A multi-frame request is printed as if the ECU answered with continue-to-send and no block
-/// limit, and a VW TP2.0 channel frame as it is. Every receive times out.
+/// limit, a frame to a sub-addressed module with its address byte first, and a VW TP2.0 channel
+/// frame as it is. Every receive times out.
 #[derive(Debug)]
 pub struct DryRun<W> {
     out: W,
@@ -43,7 +44,11 @@ impl<W: Write> Transport for DryRun<W> {
             )
             .map_err(|e| Error::Adapter(format!("dry run output: {e}")));
         }
-        let mut segmenter = Segmenter::new(request.payload(), Addressing::Normal)
+        let addressing = request
+            .target()
+            .extended_address()
+            .map_or(Addressing::Normal, Addressing::Extended);
+        let mut segmenter = Segmenter::new(request.payload(), addressing)
             .map_err(|e| Error::Adapter(e.to_string()))?;
         loop {
             match segmenter.step() {

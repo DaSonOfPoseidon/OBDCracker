@@ -194,6 +194,7 @@ fn the_policy_decides_and_nothing_is_sent_when_it_refuses() {
         .narrowed_to(&[ModuleIds {
             request: 0x710,
             reply: 0x77A,
+            address: None,
         }])
         .unwrap();
     let mut car = Car::saying(&reply());

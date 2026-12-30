@@ -388,6 +388,13 @@ impl Transport for SimBus {
     }
 
     fn send(&mut self, request: &Approved) -> Result<(), Error> {
+        if request.target().extended_address().is_some() {
+            return Err(Error::Adapter(
+                "the simulator has no sub-addressed modules (ISO-TP extended addressing) yet, so \
+                 nothing was sent"
+                    .to_owned(),
+            ));
+        }
         self.sent.push(request.clone());
         match request.target() {
             Target::Tp20Setup(address) => {
@@ -413,7 +420,10 @@ impl Transport for SimBus {
                 }
                 return Ok(());
             }
-            Target::ObdFunctional | Target::Physical(_) | Target::Physical29(_) => {}
+            Target::ObdFunctional
+            | Target::Physical(_)
+            | Target::Physical29(_)
+            | Target::PhysicalExtended { .. } => {}
         }
         let functional = request.target() == Target::ObdFunctional;
         for ecu in &mut self.ecus {
@@ -421,7 +431,9 @@ impl Transport for SimBus {
                 Target::ObdFunctional => ecu.has_obd(),
                 // A profile's IDs say their width, so an 11-bit ID never matches a 29-bit one.
                 Target::Physical(id) | Target::Physical29(id) => ecu.request_id == id,
-                Target::Tp20Setup(_) | Target::Tp20Channel(_) => false,
+                Target::PhysicalExtended { .. } | Target::Tp20Setup(_) | Target::Tp20Channel(_) => {
+                    false
+                }
             };
             if !listens {
                 continue;

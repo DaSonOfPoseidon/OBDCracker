@@ -13,7 +13,9 @@ use crate::{
 /// Wraps a transport and appends every request, and every reply the transport returns, to a JSON
 /// Lines file. Requests are logged before they are sent, so a send that crashes the program is
 /// still on record, and so are the flow control frames a transport sends while it receives
-/// ([`Transport::recv_logged`]), as `"dir":"tx"`. After every call it also logs the transport's
+/// ([`Transport::recv_logged`]), as `"dir":"tx"`. A request to a sub-addressed module, and a reply
+/// from one, also has its extended-address byte as `"address"`, two hex digits; other lines don't
+/// have the key. After every call it also logs the transport's
 /// [`LinkEvent`]s: commands to the adapter (`"dir":"cmd"`), the frames a driver wrote to send a
 /// request in segments and the flow control it read (`"dir":"tx_frame"` and `"dir":"rx_frame"`,
 /// with the ID and the 8 data bytes as `"payload"`), reply lines nobody read before the
@@ -60,8 +62,14 @@ impl<T: Transport> Audited<T> {
         Ok(audited)
     }
 
-    fn record(&mut self, dir: &str, id: u32, payload: &[u8]) -> Result<(), Error> {
-        self.write(&frame_fields(dir, id, payload))
+    fn record(
+        &mut self,
+        dir: &str,
+        id: u32,
+        address: Option<u8>,
+        payload: &[u8],
+    ) -> Result<(), Error> {
+        self.write(&frame_fields(dir, id, address, payload))
     }
 
     // Logs `error` from the `op` call, then returns it. `id` is the request's CAN ID, for a send.
@@ -100,7 +108,7 @@ impl<T: Transport> Audited<T> {
                 }
                 LinkEvent::Frame { at, sent, id, data } => self.write_at(
                     at,
-                    &frame_fields(if sent { "tx_frame" } else { "rx_frame" }, id, &data),
+                    &frame_fields(if sent { "tx_frame" } else { "rx_frame" }, id, None, &data),
                 )?,
                 LinkEvent::Setting { at, name, value } => self.write_at(
                     at,
@@ -136,12 +144,14 @@ fn string_fields(pairs: &[(&str, &str)]) -> String {
     out
 }
 
-fn frame_fields(dir: &str, id: u32, payload: &[u8]) -> String {
-    string_fields(&[
-        ("dir", dir),
-        ("id", &format!("{id:03X}")),
-        ("payload", &hex(payload)),
-    ])
+fn frame_fields(dir: &str, id: u32, address: Option<u8>, payload: &[u8]) -> String {
+    let id = format!("{id:03X}");
+    let address = address.map(|address| format!("{address:02X}"));
+    let payload = hex(payload);
+    let mut pairs = vec![("dir", dir), ("id", &id)];
+    pairs.extend(address.as_deref().map(|address| ("address", address)));
+    pairs.push(("payload", &payload));
+    string_fields(&pairs)
 }
 
 // A frame heard while listening. Its ID is written at the width it has, so `123` and `00000123`
@@ -169,7 +179,8 @@ impl<T: Transport> Transport for Audited<T> {
     fn send(&mut self, request: &Approved) -> Result<(), Error> {
         self.settled = false;
         let id = request.target().can_id();
-        self.record("tx", id, request.payload())?;
+        let address = request.target().extended_address();
+        self.record("tx", id, address, request.payload())?;
         let sent = self.inner.send(request);
         // What the adapter did on the way happened before any failure, which matters more than
         // the log's.
@@ -192,7 +203,8 @@ impl<T: Transport> Transport for Audited<T> {
         self.settled = false;
         let (log, link) = (&mut self.log, &self.link);
         let received = self.inner.recv_logged(timeout, &mut |token| {
-            let fields = frame_fields("tx", token.destination_id(), token.data());
+            // No reply window gives a sub-addressed module flow control yet (#112).
+            let fields = frame_fields("tx", token.destination_id(), None, token.data());
             write_line(log, link, SystemTime::now(), &fields)?;
             before_send(token)
         });
@@ -203,7 +215,7 @@ impl<T: Transport> Transport for Audited<T> {
             Err(e) => return Err(self.record_error("recv", None, e)),
         };
         logged?;
-        self.record("rx", response.source, &response.payload)?;
+        self.record("rx", response.source, response.address, &response.payload)?;
         Ok(response)
     }
 
