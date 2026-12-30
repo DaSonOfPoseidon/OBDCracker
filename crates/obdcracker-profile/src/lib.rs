@@ -306,11 +306,30 @@ impl Module {
         Ok(())
     }
 
+    // The policy says which addresses it refuses; its other refusals wait for `Profile::narrow`.
+    fn validate_address(&self) -> Result<(), ProfileError> {
+        match Policy::read_only().narrowed_to(&[self.ids()]) {
+            Err(NarrowingError::Address(address)) => Err(ProfileError::ExtendedAddress {
+                module: self.name.clone(),
+                address,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// How the module is addressed inside CAN frames.
     #[must_use]
     pub fn addressing(&self) -> Addressing {
         self.extended_address
             .map_or(Addressing::Normal, Addressing::Extended)
+    }
+
+    fn ids(&self) -> ModuleIds {
+        ModuleIds {
+            request: self.request_id,
+            reply: self.response_id,
+            address: self.extended_address,
+        }
     }
 }
 
@@ -388,6 +407,14 @@ pub enum ProfileError {
         module: String,
         /// The ID.
         id: u32,
+    },
+    /// A module's extended address is one the safety policy refuses, 0x01 to 0x07
+    /// ([`NarrowingError::Address`]).
+    ExtendedAddress {
+        /// The module.
+        module: String,
+        /// The address.
+        address: u8,
     },
     /// Two modules, or one module's request and response, share a CAN ID without each having
     /// its own extended-address byte.
@@ -509,6 +536,10 @@ impl fmt::Display for ProfileError {
             Self::Id { module, id } => write!(
                 f,
                 "module {module}: CAN ID 0x{id:X} is outside 0x700..=0x7FF or is 0x7DF"
+            ),
+            Self::ExtendedAddress { module, address } => write!(
+                f,
+                "module {module}: the safety policy refuses extended address 0x{address:02X}"
             ),
             Self::DuplicateId(id) => write!(f, "CAN ID 0x{id:03X} is used twice"),
             Self::DuplicateName(name) => write!(f, "module name {name} is used twice"),
@@ -722,7 +753,8 @@ impl Profile {
 
     /// Each request ID in the discovery range with its reply ID, in order; none without one.
     /// Left out are an ID that an earlier candidate is answered on, one whose reply ID is a listed
-    /// module's request ID or the OBD-II broadcast ID (0x7DF), and one past 0x7FF.
+    /// module's request ID or the OBD-II broadcast ID (0x7DF), one whose request or reply ID a
+    /// listed module with an extended address uses, and one past 0x7FF.
     #[must_use]
     pub fn candidates(&self) -> Vec<ModuleIds> {
         let Some(discovery) = self.discovery else {
@@ -759,7 +791,16 @@ impl Profile {
     }
 
     fn is_candidate(&self, pair: ModuleIds) -> bool {
-        pair.reply != OBD_FUNCTIONAL_ID && self.modules.iter().all(|m| m.request_id != pair.reply)
+        // Sub-addressed modules' IDs take no frame without an address byte.
+        let shared = |id| {
+            self.modules.iter().any(|m| {
+                m.extended_address.is_some() && (m.request_id == id || m.response_id == id)
+            })
+        };
+        pair.reply != OBD_FUNCTIONAL_ID
+            && self.modules.iter().all(|m| m.request_id != pair.reply)
+            && !shared(pair.request)
+            && !shared(pair.reply)
     }
 
     /// The second, wider pass's candidates ([`Discovery::wide_last_request_id`]): each request ID
@@ -855,14 +896,7 @@ impl Profile {
     }
 
     fn module_ids(&self) -> Vec<ModuleIds> {
-        self.modules
-            .iter()
-            .map(|module| ModuleIds {
-                request: module.request_id,
-                reply: module.response_id,
-                address: None,
-            })
-            .collect()
+        self.modules.iter().map(Module::ids).collect()
     }
 
     /// Checks everything [`Profile::from_toml`] checks. Call it after building or changing a
@@ -892,6 +926,7 @@ impl Profile {
         let mut names = HashSet::new();
         let mut addresses = HashSet::new();
         for module in &self.modules {
+            module.validate_address()?;
             for id in [module.request_id, module.response_id] {
                 if !DIAGNOSTIC_IDS.contains(&id) || id == OBD_FUNCTIONAL_ID {
                     return Err(ProfileError::Id {
@@ -1050,10 +1085,12 @@ impl Profile {
                     .narrowed_to(&[pair])
                     .map_err(ProfileError::Discovery)?;
             }
+            // A sub-addressed module's reply ID is never asked (`is_candidate`), so it may be in
+            // the range.
             if self
                 .modules
                 .iter()
-                .any(|module| module.response_id == request)
+                .any(|module| module.extended_address.is_none() && module.response_id == request)
             {
                 return Err(ProfileError::Discovery(NarrowingError::RequestIsReply(
                     request,
