@@ -325,7 +325,8 @@ impl<'a> Log<'a> {
         let vin = self.vin.as_ref().and_then(|(vin, _)| vin.get(..3));
         header.push(match vin {
             Some(wmi) => format!("VIN: {wmi}{}", "*".repeat(14)),
-            None => "VIN: no VIN was read, so there is no [vin] table.".to_owned(),
+            None => "VIN: the log has no read of the VIN by itself, so there is no [vin] table."
+                .to_owned(),
         });
         let vin = vin.map(|wmi| VinRule {
             wmi: vec![wmi.to_owned()],
@@ -426,9 +427,10 @@ fn modules(
 fn note_dids(notes: &mut Vec<String>, request: u32, seen: &Seen) {
     let mut note = |dids: Vec<u16>, why: &str| {
         if !dids.is_empty() {
+            let plural = if dids.len() == 1 { "" } else { "s" };
             let dids: Vec<String> = dids.iter().map(|did| format!("{did:04X}")).collect();
             notes.push(format!(
-                "module {request:03X}: left out DID {}, {why}",
+                "module {request:03X}: left out DID{plural} {}, {why}",
                 dids.join(", ")
             ));
         }

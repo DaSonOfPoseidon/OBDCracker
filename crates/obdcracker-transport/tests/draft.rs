@@ -418,7 +418,7 @@ fn a_vin_reply_that_holds_no_vin_gives_no_rule() {
         let draft = drafted(&read("710", "77A", 0xF190, data));
         assert_eq!(draft.profile.vin, None, "{data:?}");
         assert!(
-            draft.header.join("\n").contains("no VIN"),
+            draft.header.join("\n").contains("no [vin] table"),
             "{:?}",
             draft.header
         );
