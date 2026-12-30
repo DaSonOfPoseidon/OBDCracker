@@ -17,17 +17,19 @@ The other files in `crates/obdcracker-sim/fixtures/` aren't built into a car:
   because the car's replies to them aren't known yet.
 - `opendbc-vag.toml`, `opendbc-other-makes.toml` and `opendbc-toyota.toml` are real identification replies from
   [commaai/opendbc](third-party.md), written by `scripts/import-opendbc.sh` and read by `tests/opendbc.rs`. They
-  hold replies, not a car: a reply may sit behind an extended-address byte, which the sim can't address yet (#112).
+  hold replies, not a car. A reply may sit behind an extended-address byte: `tests/opendbc.rs` puts the `F181` ones in
+  a simulated car and reads them back.
 
 ## Checks across the file
 
-- A module named in `[[ecu]]` must be in the profile, listed once, speak UDS and use normal addressing (the sim has no
-  modules with an extended address yet, #112).
+- A module named in `[[ecu]]` must be in the profile, listed once and speak UDS. One with an extended address answers
+  only requests with that address, and its replies carry it.
 - A `[[ecu.did]]` must be a standard identification DID (0xF180..=0xF19F) or listed for that module in the profile.
   A standard DID keeps its ISO 14229-1 format even when the profile lists it. A value that isn't refused must fit its
   format: F190 is a VIN (or a placeholder such as 17 dashes), a text DID isn't only padding. When the profile gives
   the DID a `length`, the value must have exactly that length, because a multi-DID read is split by it.
-- A module with an `[ecu.obd]` table must sit on an OBD-II ID pair: request 0x7E0..=0x7E7, reply at request + 8.
+- A module with an `[ecu.obd]` table must sit on an OBD-II ID pair (request 0x7E0..=0x7E7, reply at request + 8) and
+  have no extended address.
 
 ## `[[ecu]]`
 

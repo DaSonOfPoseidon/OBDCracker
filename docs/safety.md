@@ -75,8 +75,9 @@ clearing requests it may let a module accept stay locked by their own tiers.
   normal addressing would read the byte as a frame's length, and `01 04 ...` is OBD-II mode 04, which clears DTCs.
   Such a module would take `0x10..=0x1F` as the start of a multi-frame message, which one request can't complete,
   since every frame of it starts with the same byte.
-- **Nothing sends to an extended address yet** (#112). The ELM327/STN driver, the raw CAN backends and the simulator
-  refuse such a request before writing anything, and `DryRun` prints its frames, address byte first.
+- **Who sends to an extended address:** the raw CAN backends (gs_usb, SocketCAN) and the simulator put the address
+  first in every frame, flow control included, and give it on the reply. The ELM327/STN driver can't yet (#112): it
+  refuses such a request before writing anything. `DryRun` prints its frames, address byte first.
 - **Narrowing to a profile:** a request must go to one of its modules' request IDs, with that module's extended
   address or none as it has, never to a reply ID. An extended address goes with 11-bit IDs only, and a request ID is
   used either with addresses or without. A module's reply ID must have its request ID's width: for 11-bit,
@@ -102,13 +103,16 @@ A token is minted only when all four rules hold:
 
 1. The reassembler asked for flow control: a real first frame or a block boundary. Nothing else mints one.
 2. The source matches the request: `0x7E8..=0x7EF` for the OBD-II broadcast, or `Approved::reply_id()` for a physical
-   target.
+   target. For a module with an extended address, the frame's first byte must be that address too.
 3. The destination is that source's physical request ID: the source minus 8 for the broadcast (never `0x7DF`), or the
    request's own target ID.
 4. The status is continue-to-send. Wait and overflow are never minted.
 
-A frame from any other ID is ignored, since foreign traffic is normal on a bus. A frame from an accepted source that
-doesn't parse or fit its transfer is an error and drops only that source's transfer.
+A frame from any other ID is ignored, since foreign traffic is normal on a bus. So is a frame from the reply ID with
+another extended address, or too short to have one: it belongs to another module that shares the ID, and a transfer
+under way goes on. A frame from an accepted source that doesn't parse or fit its transfer is an error and drops only
+that source's transfer. A module with an extended address gets its flow control behind it (`2A 30 00 00`), on the
+request ID it shares.
 
 **Fail closed:** a physical target with no known reply ID (`reply_id()` is `None`, as with a physical ID and no
 profile) never gets a token. The window still completes a single frame from any source, so the caller must check the
@@ -121,13 +125,13 @@ error and mints no token.
 
 **Logged before it is sent.** A backend that sends flow control while it receives implements `Transport::recv_logged`
 and calls its `before_send` argument with each token before putting the frame on the bus, sending only if that returns
-`Ok`. `Audited` writes the frame to the audit log there (`"dir":"tx"`, `id` the token's destination, payload `30 00 00`),
-so a log that can't be written stops the frame, as it does for a request, and a crash during the send still leaves it on
+`Ok`. `Audited` writes the frame to the audit log there (`"dir":"tx"`, `id` the token's destination, payload `30 00 00`,
+and for a module with an extended address, `address`, which the payload doesn't repeat), so a log that can't be written stops the frame, as it does for a request, and a crash during the send still leaves it on
 record. `Transport::recv_logged`'s default ignores `before_send`, since no backend sends under `recv` yet (the ELM327
 adapter sends its own flow control); a backend that does must override it, and a wrapper must forward it.
 
-A window has no timer; the backend drops it when the transfer ends. It uses normal addressing and block size 0 with no
-separation time. A request to an extended address opens no window yet (#112), so none mints a token for one.
+A window has no timer; the backend drops it when the transfer ends. It reads and writes frames with the request's
+addressing, and asks for block size 0 with no separation time.
 
 ## Back up before every change
 
@@ -195,7 +199,7 @@ these keys for its `dir`:
 
 | `dir` | Keys |
 |---|---|
-| `tx`, `rx` | `id`, `payload`, and `address` to or from a module with an extended address |
+| `tx`, `rx` | `id`, `payload`, and `address` to or from a module with an extended address (`payload` is without it) |
 | `tx_frame`, `rx_frame` | `id`, `payload` |
 | `cmd` | `cmd`, `answer` |
 | `unread`, `status` | `line` |
