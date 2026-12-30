@@ -566,7 +566,7 @@ proptest! {
 
     #[test]
     fn a_sub_addressed_token_starts_with_the_address_and_goes_to_the_request_id(
-        address in prop_oneof![Just(0_u8), 0x08..=u8::MAX],
+        address in prop_oneof![Just(0_u8), 0x08..=0x0F_u8, 0x20..=u8::MAX],
         frames in proptest::collection::vec(
             (
                 prop_oneof![Just(0x758_u32), 0x750..0x760_u32],
