@@ -10,6 +10,26 @@ obdcracker = { git = "https://github.com/DaSonOfPoseidon/OBDCracker" }
 
 The crates will be published to crates.io once the M1 codec API settles. Until then, depend on the git repo.
 
+## Vehicle profiles
+
+`profile::Profile::builtin("a7")` is a profile shipped with the crate. `Profile::from_file` reads your own, and
+`Profile::from_toml` takes its text; both refuse an invalid one ([format](profiles.md#file-format)).
+`Profile::narrow` then limits a policy to the car's modules.
+
+```rust,no_run
+use std::path::Path;
+
+use obdcracker::profile::{Profile, ProfileError};
+use obdcracker::safety::Policy;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let car = Profile::from_file(Path::new("camry.toml"))?;
+    let policy = car.narrow(Policy::read_only())?;
+    assert!(matches!(Profile::builtin("camry.toml"), Err(ProfileError::UnknownBuiltin(_))));
+    Ok(())
+}
+```
+
 ## Example
 
 ```rust,no_run
