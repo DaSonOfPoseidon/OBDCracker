@@ -27,7 +27,9 @@
 # aren't known yet. The gateway's 0x0664..=0x0754 are what the #92 sweep found for its one LIN
 # sub-system, the battery monitor J367: one DID per field, 0x30 apart (part number, software
 # version, hardware number, hardware version, serial number, system name), going by their values.
-# The same sweep found counters, flags and timestamped logs (0x0420..=0x049F); they aren't listed.
+# Most of 0x0420..=0x049F, which the same sweep found, is the gateway's battery history (#400). Those
+# pages aren't listed: a scan would read them every time, and some hold the car's mileage or the
+# battery's serial number.
 
 name = "2014 Audi A7 3.0 TDI (C7)"
 bitrate = 500000
