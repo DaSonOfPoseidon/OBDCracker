@@ -136,7 +136,7 @@ reader may recompute it, and [`diff`](usage.md#diff) ignores it. Documents from 
 | `year_code` | Position 10, as written |
 | `model_years` | The years the code can mean: two, 30 years apart (position 7 narrows them only for some North American vehicle classes, which a VIN does not name), and none for `U`, `Z` and `0`. Earliest first |
 | `builtin_profiles` | The names of the builtin profiles whose `[vin]` table fits the VIN. Empty if none does |
-| `profile` | Only with `--profile`: `{"name": "a7", "fits": true}`. `fits` is `false` when the profile's `[vin]` table doesn't fit the VIN, and `null` when the profile has no such table |
+| `profile` | Only with `--profile`: `{"name": "a7", "fits": true}`. `name` is the built-in name or the file's path, as given (bytes of a path that aren't text show as U+FFFD). `fits` is `false` when the profile's `[vin]` table doesn't fit the VIN, and `null` when the profile has no such table |
 
 ### `fingerprint`
 

@@ -167,7 +167,9 @@ pub(crate) fn check_profile<T: Transport>(
     transport: &mut T,
     timing: Timing,
 ) -> Result<(), ExitCode> {
-    let Some(name) = cli.profile.as_ref().filter(|_| reads_the_car(&cli.command)) else {
+    let Some(crate::ChosenProfile { name, profile }) =
+        cli.profile.as_ref().filter(|_| reads_the_car(&cli.command))
+    else {
         return Ok(());
     };
     let policy = match crate::policy(cli) {
@@ -177,14 +179,7 @@ pub(crate) fn check_profile<T: Transport>(
             return Err(ExitCode::from(2));
         }
     };
-    let profile = match Profile::builtin(name) {
-        Ok(profile) => profile,
-        Err(e) => {
-            eprintln!("profile {name}: {e}");
-            return Err(ExitCode::from(2));
-        }
-    };
-    let found = match check_vin(transport, &policy, timing, &profile) {
+    let found = match check_vin(transport, &policy, timing, profile) {
         Ok(found) => found,
         Err(e) => {
             eprintln!("can't check the car's VIN against the {name} profile: {e}");

@@ -1,5 +1,7 @@
 //! Parsing and validating vehicle profiles, and the built-in A7 profile.
 
+use std::path::PathBuf;
+
 use obdcracker_core::isotp::Addressing;
 use obdcracker_core::uds::UdsDtc;
 use obdcracker_core::vin;
@@ -1568,4 +1570,115 @@ fn every_builtin_profile_declares_the_vins_it_fits() {
     for name in Profile::BUILTIN {
         assert!(Profile::builtin(name).unwrap().vin.is_some(), "{name}");
     }
+}
+
+fn temp_file(name: &str, contents: &[u8]) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("obdcracker-{}-{name}.toml", std::process::id()));
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+fn assert_unreadable(path: &std::path::Path) -> String {
+    let refused = Profile::from_file(path).unwrap_err();
+    assert!(
+        refused.to_string().contains(path.to_str().unwrap()),
+        "{refused}"
+    );
+    let ProfileError::Read { path: named, error } = refused else {
+        panic!("a read error expected, not {refused:?}");
+    };
+    assert_eq!(named, path);
+    error
+}
+
+#[test]
+fn a_file_loads_as_its_text_does() {
+    let path = temp_file("minimal", MINIMAL.as_bytes());
+    assert_eq!(Profile::from_file(&path), Profile::from_toml(MINIMAL));
+}
+
+#[test]
+fn a_file_with_a_byte_order_mark_loads() {
+    let path = temp_file("bom", format!("\u{feff}{MINIMAL}").as_bytes());
+    assert_eq!(Profile::from_file(&path), Profile::from_toml(MINIMAL));
+}
+
+#[test]
+fn a_file_is_validated_as_its_text_is() {
+    for (name, text) in [
+        ("empty", ""),
+        ("not-toml", "not toml ["),
+        ("bitrate", "name = \"test car\"\nbitrate = 1\n"),
+    ] {
+        let path = temp_file(name, text.as_bytes());
+        let refused = Profile::from_file(&path).unwrap_err();
+        assert_eq!(refused, Profile::from_toml(text).unwrap_err(), "{name}");
+    }
+}
+
+#[test]
+fn a_missing_file_a_directory_and_bytes_that_arent_text_are_refused() {
+    assert_unreadable(&std::env::temp_dir().join("obdcracker-no-such-profile.toml"));
+    assert_unreadable(&std::env::temp_dir());
+    assert_unreadable(&temp_file("latin1", b"name = \"\xE9\"\nbitrate = 500000\n"));
+}
+
+#[test]
+fn a_file_over_the_size_limit_is_refused() {
+    let limit = usize::try_from(Profile::MAX_FILE_BYTES).unwrap();
+    assert_eq!(limit, 4 * 1024 * 1024);
+    let padded = |length: usize| {
+        let mut text = format!("{MINIMAL}#");
+        text.push_str(&"x".repeat(length - text.len()));
+        text
+    };
+    let at_limit = temp_file("at-limit", padded(limit).as_bytes());
+    assert_eq!(Profile::from_file(&at_limit), Profile::from_toml(MINIMAL));
+    // A two-byte character across the limit must not turn the reason into "not UTF-8".
+    let past = temp_file("past-limit", format!("{}é", padded(limit)).as_bytes());
+    assert!(assert_unreadable(&past).contains("4 MiB"));
+    let by_one = temp_file("one-past-limit", padded(limit + 1).as_bytes());
+    assert!(assert_unreadable(&by_one).contains("4 MiB"));
+}
+
+#[test]
+fn a_name_with_a_control_character_is_refused() {
+    let module = "[[module]]\nname = \"engine\"\nrequest_id = 0x7E0\nresponse_id = 0x7E8\n\
+                  protocol = \"uds\"\n";
+    for text in [
+        "name = \"car\\u001b[2J\"\nbitrate = 500000\n".to_owned(),
+        with_module(&module.replace("engine", "eng\\nine")),
+        with_module(&format!(
+            "{module}[[module.did]]\nid = 0x0600\nname = \"a\\u0007b\"\ndecode = \"hex\"\n"
+        )),
+    ] {
+        let refused = Profile::from_toml(&text).unwrap_err();
+        assert!(
+            matches!(refused, ProfileError::ControlName(_)),
+            "{refused:?}"
+        );
+        assert!(!refused.to_string().contains(char::is_control), "{refused}");
+    }
+}
+
+#[test]
+fn an_error_never_prints_a_control_character() {
+    let gateway = format!("{MINIMAL}[gateway_list]\nmodule = \"gate\\u001bway\"\naddresses = 1\n");
+    // A raw escape byte isn't TOML, and the parser's message quotes the line it is on.
+    for text in [gateway.as_str(), "name = \"\x1b[2J\"\n"] {
+        let message = Profile::from_toml(text).unwrap_err().to_string();
+        assert!(
+            !message
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t'),
+            "{message:?}"
+        );
+    }
+}
+
+#[test]
+fn a_toml_error_quotes_tabs_and_windows_line_ends_as_written() {
+    let text = "name = \"test car\"\r\n\tbitrate = x\r\n";
+    let message = Profile::from_toml(text).unwrap_err().to_string();
+    assert!(message.contains("\tbitrate = x\n"), "{message:?}");
 }

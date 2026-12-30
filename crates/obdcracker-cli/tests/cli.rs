@@ -4,6 +4,7 @@
 #[path = "../../obdcracker-transport/tests/support/fake_elm.rs"]
 mod fake_elm;
 
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
@@ -4575,5 +4576,261 @@ mod monitor {
         assert!(!out.status.success());
         assert_eq!(stdout(&out), "");
         assert!(stderr(&out).contains("ATCSM1"), "{}", stderr(&out));
+    }
+}
+
+const A7_PROFILE: &str = include_str!("../../obdcracker-profile/profiles/audi-a7-c7.toml");
+
+fn profile_file(name: &str, contents: &[u8]) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("obdcracker-{}-{name}.toml", std::process::id()));
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+// A profile of these modules, each a name and its request ID, 8 below its reply ID.
+fn profile_of_modules(modules: &[(&str, u32)]) -> String {
+    let mut text = "name = \"test car\"\nbitrate = 500000\n".to_owned();
+    for (module, request_id) in modules {
+        write!(
+            text,
+            "[[module]]\nname = \"{module}\"\nrequest_id = {request_id:#X}\nresponse_id = {:#X}\n\
+             protocol = \"uds\"\n",
+            request_id + 8
+        )
+        .unwrap();
+    }
+    text
+}
+
+// Every command that takes a module address, a DID, a discovery range or a VIN rule from the
+// profile, so one that still looks the builtin up by name shows.
+const PROFILE_COMMANDS: &[&[&str]] = &[
+    &["vin"],
+    &["--json", "vin"],
+    &["fingerprint"],
+    &["scan"],
+    &["scan", "--extended"],
+    &["scan", "--discover"],
+    &["scan", "--discover-29bit"],
+    &["scan", "--discover-tp20"],
+    &[
+        "sweep",
+        "--module",
+        "head-up display",
+        "--range",
+        "0600-060F",
+    ],
+    &[
+        "read-dids",
+        "--module",
+        "transmission",
+        "--did",
+        "F187,F189",
+    ],
+    &["dtc", "--module", "gateway", "--code", "0016A0"],
+    &["live", "--did", "transmission:F187", "--duration", "1s"],
+];
+
+#[test]
+fn an_a7_profile_file_does_what_the_builtin_does() {
+    let file = profile_file("a7-copy", A7_PROFILE.as_bytes());
+    let file = file.to_str().unwrap();
+    let log = temp_log("a7-copy");
+    for command in PROFILE_COMMANDS {
+        // A live run on the sim prints times.
+        let adapters: &[&[&str]] = if command[0] == "live" {
+            &[&["--dry-run"]]
+        } else if command[0] == "--json" {
+            &[&["--sim", "a7"]]
+        } else {
+            &[&["--dry-run"], &["--sim", "a7"]]
+        };
+        for adapter in adapters {
+            let run = |profile: &str| {
+                let _ = std::fs::remove_file(&log);
+                let mut args = adapter.to_vec();
+                args.extend(["--profile", profile, "--audit-log", log.to_str().unwrap()]);
+                args.extend(*command);
+                let out = obdcracker(&args);
+                let text = |bytes: &[u8]| {
+                    String::from_utf8_lossy(bytes)
+                        // JSON writes a Windows path's backslashes doubled.
+                        .replace(&file.replace('\\', "\\\\"), "a7")
+                        .replace(file, "a7")
+                };
+                (out.status.code(), text(&out.stdout), text(&out.stderr))
+            };
+            let builtin = run("a7");
+            assert_eq!(builtin.0, Some(0), "{command:?} {adapter:?}: {}", builtin.2);
+            assert_eq!(run(file), builtin, "{command:?} {adapter:?}");
+        }
+    }
+}
+
+#[test]
+fn a_profile_file_that_cant_be_loaded_sends_nothing() {
+    let log = temp_log("bad-profile");
+    let missing = std::env::temp_dir().join("obdcracker-no-such-profile.toml");
+    let outside = profile_file(
+        "outside-ids",
+        profile_of_modules(&[("engine", 0x123)]).as_bytes(),
+    );
+    for (path, why) in [
+        (missing, "can't read"),
+        (std::env::temp_dir(), "can't read"),
+        (profile_file("latin1", b"name = \"\xE9\"\n"), "can't read"),
+        (profile_file("empty", b""), "invalid profile"),
+        (profile_file("garbage", b"not toml ["), "invalid profile"),
+        (outside, "outside 0x700..=0x7FF"),
+    ] {
+        for adapter in [&["--dry-run"][..], &["--sim", "a7"]] {
+            let mut args = adapter.to_vec();
+            args.extend(["--profile", path.to_str().unwrap()]);
+            args.extend(["--audit-log", log.to_str().unwrap(), "scan"]);
+            let out = obdcracker(&args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{path:?}: {stderr}");
+            assert!(stderr.contains(why), "{path:?}: {stderr}");
+            assert!(out.stdout.is_empty(), "{path:?}");
+            assert!(!log.exists(), "{path:?}");
+        }
+    }
+}
+
+#[test]
+fn a_profile_that_is_neither_builtin_nor_a_file_lists_the_builtins() {
+    let out = obdcracker(&["--dry-run", "--profile", "delorean", "fingerprint"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("can't read delorean"), "{stderr}");
+    assert!(stderr.contains("built-in profiles are: a7"), "{stderr}");
+}
+
+#[test]
+fn a_builtin_name_wins_over_a_file_of_that_name() {
+    let dir = std::env::temp_dir().join(format!("obdcracker-{}-a7-dir", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a7"), profile_of_modules(&[("engine", 0x7E0)])).unwrap();
+    for (profile, transmission_read) in [("a7", true), ("./a7", false)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_obdcracker"))
+            .current_dir(&dir)
+            .args(["--dry-run", "--profile", profile, "fingerprint"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{profile}: {stdout}");
+        assert_eq!(
+            stdout.contains("7E1 03 22 F1 87"),
+            transmission_read,
+            "{profile}: {stdout}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_profile_path_need_not_be_utf_8() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut name = format!("obdcracker-{}-", std::process::id()).into_bytes();
+    name.extend(b"\xE9.toml");
+    let path = std::env::temp_dir().join(std::ffi::OsString::from_vec(name));
+    std::fs::write(&path, A7_PROFILE).unwrap();
+    let log = temp_log("non-utf-8-path");
+    let out = Command::new(env!("CARGO_BIN_EXE_obdcracker"))
+        .args([
+            "--dry-run",
+            "--audit-log",
+            log.to_str().unwrap(),
+            "--profile",
+        ])
+        .arg(&path)
+        .arg("fingerprint")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn fingerprint_reads_whichever_of_engine_and_transmission_the_profile_has() {
+    for (module, request_id, other, read, unread) in [
+        (
+            "engine",
+            0x7E0,
+            "transmission",
+            "7E8 engine F187",
+            "transmission F1",
+        ),
+        (
+            "transmission",
+            0x7E1,
+            "engine",
+            "7E9 transmission F187",
+            "engine F1",
+        ),
+    ] {
+        let file = profile_file(
+            &format!("{module}-only"),
+            profile_of_modules(&[(module, request_id)]).as_bytes(),
+        );
+        let file = file.to_str().unwrap();
+        let log = temp_log(&format!("{module}-only"));
+        let out = obdcracker(&[
+            "--sim",
+            "a7",
+            "--profile",
+            file,
+            "--audit-log",
+            log.to_str().unwrap(),
+            "fingerprint",
+        ]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert!(stdout.contains(read), "{stdout}");
+        assert!(!stdout.contains(unread), "{stdout}");
+        assert!(
+            stderr.contains(&format!("profile {file} has no {other} module")),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("doesn't say which VINs it fits"),
+            "{stderr}"
+        );
+        let audit = std::fs::read_to_string(&log).unwrap();
+        let other_id = if request_id == 0x7E0 { "7E1" } else { "7E0" };
+        assert!(
+            !audit.contains(&format!(r#""dir":"tx","id":"{other_id}""#)),
+            "{audit}"
+        );
+    }
+}
+
+#[test]
+fn fingerprint_refuses_a_profile_with_neither_engine_nor_transmission() {
+    let kwp = profile_of_modules(&[("engine", 0x7E0)]).replace("\"uds\"", "\"kwp2000\"");
+    for (name, text, why) in [
+        (
+            "gateway-only",
+            profile_of_modules(&[("gateway", 0x710)]),
+            "has no engine or transmission module",
+        ),
+        ("kwp-engine", kwp, "engine module isn't plain UDS"),
+    ] {
+        let file = profile_file(name, text.as_bytes());
+        let out = obdcracker(&[
+            "--dry-run",
+            "--profile",
+            file.to_str().unwrap(),
+            "fingerprint",
+        ]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(why), "{stderr}");
+        assert_eq!(out.stdout, b"");
     }
 }

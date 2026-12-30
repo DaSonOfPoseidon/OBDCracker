@@ -19,6 +19,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 use obdcracker_core::isotp::Addressing;
 use obdcracker_core::obd::check_vin;
@@ -357,6 +360,13 @@ pub enum Decode {
 pub enum ProfileError {
     /// The text isn't valid TOML, has an unknown field, or a field has the wrong type.
     Toml(String),
+    /// A profile file couldn't be read, isn't UTF-8 or is over [`Profile::MAX_FILE_BYTES`].
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// What went wrong.
+        error: String,
+    },
     /// The bitrate isn't 250 or 500 kbit/s.
     Bitrate(u32),
     /// A CAN ID is outside 0x700..=0x7FF, or is the OBD-II broadcast ID 0x7DF.
@@ -420,6 +430,8 @@ pub enum ProfileError {
     EmptyName,
     /// A name starts or ends with spaces, so a lookup by its visible text wouldn't find it.
     PaddedName(String),
+    /// A name has a control character. Names are printed to a terminal.
+    ControlName(String),
     /// No built-in profile has this name.
     UnknownBuiltin(String),
     /// A discovery range's first request ID is after its last.
@@ -464,6 +476,7 @@ impl fmt::Display for ProfileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Toml(message) => write!(f, "invalid profile: {message}"),
+            Self::Read { path, error } => write!(f, "can't read {}: {error}", path.display()),
             Self::Bitrate(bitrate) => {
                 write!(f, "unsupported bitrate {bitrate} (use 250000 or 500000)")
             }
@@ -499,6 +512,7 @@ impl fmt::Display for ProfileError {
             ),
             Self::EmptyName => f.write_str("names can't be empty"),
             Self::PaddedName(name) => write!(f, "name {name:?} starts or ends with spaces"),
+            Self::ControlName(name) => write!(f, "name {name:?} has a control character"),
             Self::UnknownBuiltin(name) => write!(f, "no built-in profile named {name}"),
             Self::DiscoveryRange => {
                 f.write_str("a discovery range's first request ID is after its last")
@@ -518,7 +532,7 @@ impl fmt::Display for ProfileError {
                 "TP2.0 discovery: address {address:02X} is the tester's, a broadcast or listed twice"
             ),
             Self::GatewayListModule(module) => {
-                write!(f, "gateway list: no plain UDS module is named \"{module}\"")
+                write!(f, "gateway list: no plain UDS module is named {module:?}")
             }
             Self::GatewayListDid { module, did } => write!(
                 f,
@@ -573,11 +587,47 @@ impl Profile {
     /// The names [`Profile::builtin`] accepts.
     pub const BUILTIN: [&str; 1] = ["a7"];
 
+    /// The largest file [`Profile::from_file`] reads.
+    pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
     /// Parses and validates a profile.
     pub fn from_toml(text: &str) -> Result<Self, ProfileError> {
-        let profile: Self = toml::from_str(text).map_err(|e| ProfileError::Toml(e.to_string()))?;
+        let profile: Self = toml::from_str(text).map_err(|e| {
+            // The parser quotes the line it refused, whatever bytes are on it.
+            let printable = |c: char| match c {
+                '\n' | '\t' => Some(c),
+                // The end of a Windows line.
+                '\r' => None,
+                _ if c.is_control() => Some('?'),
+                _ => Some(c),
+            };
+            ProfileError::Toml(e.to_string().chars().filter_map(printable).collect())
+        })?;
         profile.validate()?;
         Ok(profile)
+    }
+
+    /// Reads a profile file, then parses and validates it as [`Profile::from_toml`] does its text.
+    ///
+    /// # Errors
+    ///
+    /// [`ProfileError::Read`] when the file can't be read, isn't UTF-8 or is over
+    /// [`Profile::MAX_FILE_BYTES`], otherwise as [`Profile::from_toml`].
+    pub fn from_file(path: &Path) -> Result<Self, ProfileError> {
+        let refused = |error: String| ProfileError::Read {
+            path: path.to_owned(),
+            error,
+        };
+        let mut bytes = Vec::new();
+        // The read is capped, not the size the file system reports, which a device gives as 0.
+        File::open(path)
+            .and_then(|file| file.take(Self::MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|e| refused(e.to_string()))?;
+        if bytes.len() as u64 > Self::MAX_FILE_BYTES {
+            return Err(refused("it's over 4 MiB".to_owned()));
+        }
+        let text = String::from_utf8(bytes).map_err(|e| refused(e.to_string()))?;
+        Self::from_toml(&text)
     }
 
     /// A profile shipped with the crate, by name (see [`Profile::BUILTIN`]).
@@ -766,6 +816,9 @@ impl Profile {
             }
             if name.trim() != name {
                 return Err(ProfileError::PaddedName(name.clone()));
+            }
+            if name.chars().any(char::is_control) {
+                return Err(ProfileError::ControlName(name.clone()));
             }
         }
         if !BITRATES.contains(&self.bitrate) {

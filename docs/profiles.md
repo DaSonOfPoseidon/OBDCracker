@@ -14,7 +14,9 @@ which of them may be copied, see [third-party.md](third-party.md#reference-only)
 
 ## File format
 
-A profile is TOML. Unknown fields are errors. `Profile::from_toml` and `Profile::validate` check everything below.
+A profile is TOML. Unknown fields are errors. `Profile::from_toml`, `Profile::from_file` and `Profile::validate` check
+everything below. The built-in profiles are loaded by name (`Profile::builtin`), your own from a file
+(`Profile::from_file`, at most 4 MiB, or [`--profile <FILE>`](usage.md#vehicle-profiles---profile) on the CLI).
 
 ### Top level
 
@@ -29,8 +31,8 @@ A profile is TOML. Unknown fields are errors. `Profile::from_toml` and `Profile:
 | `[discovery_tp20]` | The VAG addresses to try VW TP2.0 channel setups to (optional). Without it the narrowed policy allows no channel setup. |
 | `[gateway_list]` | The DIDs of a VAG gateway's installed-module list, which `scan` reads and compares with what answered (optional). |
 
-Names (the profile's, modules' and DIDs') can't be empty or blank, and can't start or end with spaces, so a lookup by
-the visible text finds them. Module names are unique ignoring case.
+Names (the profile's, modules' and DIDs') can't be empty or blank, start or end with spaces (so a lookup by the visible
+text finds them) or hold a control character (they are printed to a terminal). Module names are unique ignoring case.
 
 ### `[vin]`
 

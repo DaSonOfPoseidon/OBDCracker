@@ -481,7 +481,7 @@ fn did_polls(cli: &Cli, wanted: &[(String, u16)]) -> Result<(Vec<DidPoll>, TextD
                 (did, length)
             })
             .collect();
-        texts.insert(module.name.clone(), text_dids(profile.as_ref(), name));
+        texts.insert(module.name.clone(), text_dids(profile, name));
         polls.push(DidPoll { module, dids });
     }
     Ok((polls, texts))

@@ -92,6 +92,20 @@ Two options, each with its own list of commands:
 - `--sim a7` works with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live`, and runs the command against a simulated A7.
   `adapter`, `update` and `diff` refuse it with status 2, and `ports` ignores it.
 
+## Vehicle profiles (`--profile`)
+
+```sh
+obdcracker --profile a7 scan            # a built-in profile, by name
+obdcracker --profile camry.toml scan    # a profile file
+```
+
+`--profile` takes a built-in profile's name (`a7`) or else reads the value as the path of a profile file
+([format](profiles.md#file-format)). A built-in name wins over a file of that name, so write `./a7` to load the file.
+The file is read once, before any adapter is opened: one that can't be read, isn't UTF-8, is over 4 MiB or isn't a
+valid profile ends the command with exit status 2 and nothing sent. A profile only narrows what the
+[safety policy](safety.md) allows, whichever way it was loaded. `--sim` takes built-in names only, and can be given
+together with a profile file, which then sets the addresses used on the simulated car.
+
 ## Battery voltage
 
 Before `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live` send anything, the CLI asks the adapter what voltage
@@ -204,8 +218,9 @@ obdcracker fingerprint
 
 Identifies the engine and transmission software: calibration IDs and CVNs (OBD-II mode 09), then part numbers and
 versions (UDS `22 F187`, `F188`, `F189`, `F191`, `F19E`), one read at a time. A tune changes the CVNs, so a saved
-fingerprint shows later what changed. Module addresses come from `--profile`, or the OBD-II engine and transmission IDs
-without one. On an adapter whose driver paces its replies (every plain ELM327, and an STN below 115200 baud) the
+fingerprint shows later what changed. Module addresses come from the profile's `engine` and `transmission` modules
+(`--profile`, else `--sim`), or the OBD-II engine and transmission IDs without one. A profile with only one of the two
+has that one read, with a note on stderr about the other; one with neither is refused (exit 2). On an adapter whose driver paces its replies (every plain ELM327, and an STN below 115200 baud) the
 calibration IDs and CVNs are asked of each emissions ECU in turn rather than by broadcast, after a mode 01 PID 00
 broadcast that finds the ECUs, so that several ECUs' long replies don't overflow the adapter
 ([details](scanning.md#module-discovery)); `--dry-run` shows the broadcasts.
