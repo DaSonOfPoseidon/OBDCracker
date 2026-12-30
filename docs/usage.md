@@ -715,10 +715,14 @@ A DID's, CALID's or ECU name's text is in double quotes (`\"` and `\\` for those
 ## `profile draft`
 
 ```sh
-obdcracker scan                                               # on the car, with no --profile
-obdcracker profile draft obdcracker.audit.jsonl > camry.toml  # later, at a desk
+obdcracker --audit-log camry.jsonl scan                       # on the car, with no --profile
+obdcracker profile draft camry.jsonl > camry.toml             # later, at a desk
 obdcracker --profile camry.toml scan                          # after reading it through
 ```
+
+With no `--profile`, `scan` asks only the engine and transmission. To find the other modules, also run
+`scan --discover` into the same log, with a profile that holds only a `name`, the `bitrate` and a
+[`[discovery]`](profiles.md#discovery-ranges) range.
 
 Reads an [audit log](safety.md#audit-log) and prints a [vehicle profile](profiles.md#file-format) drafted from it on
 stdout: the modules that answered, the DIDs they gave and their lengths, the bitrate and the VIN's manufacturer code. It
