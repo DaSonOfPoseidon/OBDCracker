@@ -4898,6 +4898,11 @@ fn the_sim_venza_scans_as_its_profile() {
         "7EB ECU name BECM-B+EnergyCtrl",
         "7ED ECU name BSCM-BrakeSystem",
         "7EE ECU name DMCM-DriveMotorCtrl",
+        "7E8 PID 0E 5 °",
+        "7E8 PID 44 1.0005798",
+        "7E8 PID 4E 272 min",
+        "7EA PID 5B 47.843136 %",
+        "7EA PID A6 10000 km",
     ] {
         assert!(scan.lines().any(|got| got == line), "{line}:\n{scan}");
     }
