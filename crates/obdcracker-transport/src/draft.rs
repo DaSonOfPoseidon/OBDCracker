@@ -169,6 +169,8 @@ struct Seen {
     empty_dids: BTreeSet<u16>,
     // DIDs refused when asked for alone.
     refused_dids: BTreeSet<u16>,
+    // The VIN DID, asked for alone, was answered with no VIN and no filler for one.
+    bad_vin: bool,
 }
 
 impl Seen {
@@ -348,6 +350,7 @@ impl<'a> Log<'a> {
                         Ok(text) => vin = Some(text),
                         Err(_) if obd::is_vin_placeholder(data) => {}
                         Err(_) => {
+                            seen.bad_vin = true;
                             self.ignored.insert(BAD_VIN);
                             return Ok(());
                         }
@@ -355,6 +358,7 @@ impl<'a> Log<'a> {
                 }
                 seen.sample(did, data, self.extended.contains_key(&(request, address)));
             } else if did == uds::did::VIN {
+                seen.bad_vin = true;
                 self.ignored.insert(BAD_VIN);
             } else {
                 // The reply echoes the DID, so only the data can be missing.
@@ -414,8 +418,9 @@ impl<'a> Log<'a> {
         let vin = self.vin.as_ref().and_then(|(vin, _)| vin.get(..3));
         header.push(match vin {
             Some(wmi) => format!("VIN: {wmi}{}", "*".repeat(14)),
-            None => "VIN: the log has no read of the VIN by itself, so there is no [vin] table."
-                .to_owned(),
+            None => {
+                "VIN: no read of the VIN by itself gave one, so there is no [vin] table.".to_owned()
+            }
         });
         let vin = vin.map(|wmi| VinRule {
             wmi: vec![wmi.to_owned()],
@@ -582,6 +587,8 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
         }
     };
     let unlisted = |did: &u16| !seen.dids.contains_key(did);
+    // BAD_VIN already says what a read of the VIN alone gave.
+    let noted_as_bad_vin = |did: &u16| seen.bad_vin && *did == uds::did::VIN;
     note(
         seen.extended_dids
             .iter()
@@ -600,6 +607,7 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
                     && !seen.malformed_dids.contains(did)
                     && !seen.empty_dids.contains(did)
                     && !seen.refused_dids.contains(did)
+                    && !noted_as_bad_vin(did)
             })
             .collect(),
         "asked for only with other DIDs, which gives no lengths",
@@ -634,6 +642,7 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
                     && !seen.extended_dids.contains(did)
                     && !seen.malformed_dids.contains(did)
                     && !seen.empty_dids.contains(did)
+                    && !noted_as_bad_vin(did)
             })
             .collect(),
         "refused when asked for by itself",

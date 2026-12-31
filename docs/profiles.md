@@ -288,8 +288,9 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   10 s in which it heard and sent nothing) is left out with a note, and no draft says `session = "extended"`. Add it
   by hand once it is known. A broadcast (7DF) counts for no module with an extended address, which doesn't hear it.
 - **VIN:** `[vin]` gets the manufacturer code alone, with no years or descriptor pattern, and a comment shows the rest
-  masked. A log with two different VINs is refused. A VIN read in a request for several DIDs isn't seen.
-  A malformed VIN is ignored with a note; 17 of one filler byte, which means no VIN is stored, lists the DID.
+  masked. A log with two different VINs is refused. A VIN read in a request for several DIDs isn't seen. An empty or
+  malformed VIN reply is ignored with a note, and F190 then gets no other note for having been asked for with other DIDs
+  or refused; 17 of one filler byte, which means no VIN is stored, lists the DID.
 - **No values:** no serial number, coding or other data from the car is in the draft. Names come from ISO 14229-1, else
   `DID XXXX`.
 - **Not drafted:** discovery ranges, the gateway list, VAG addresses, DTC names and extended data layouts.

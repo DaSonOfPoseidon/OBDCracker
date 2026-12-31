@@ -544,7 +544,9 @@ fn a_vin_reply_that_holds_no_vin_gives_no_rule() {
         let draft = drafted(&read("710", "77A", 0xF190, data));
         assert_eq!(draft.profile.vin, None, "{data:?}");
         assert!(
-            draft.header.join("\n").contains("no [vin] table"),
+            draft.header.iter().any(|line| {
+                line == "VIN: no read of the VIN by itself gave one, so there is no [vin] table."
+            }),
             "{:?}",
             draft.header
         );
@@ -791,6 +793,45 @@ fn each_modules_refusals_are_its_own() {
             format!("module 714: left out DID 0600, {GROUPED_ONLY}"),
             "module 714: left out DID F187, refused when asked for by itself".to_owned(),
         ]
+    );
+}
+
+#[test]
+fn a_vin_read_alone_isnt_noted_as_asked_for_only_with_others() {
+    let grouped = [
+        tx("710", "22 F1 87 F1 90"),
+        rx("77A", "62 F1 87 41 F1 90 41"),
+    ];
+    let single = |reply: &str| [tx("710", "22 F1 90"), rx("77A", reply)];
+    let expected = [
+        "a VIN reply that holds no valid VIN was ignored".to_owned(),
+        format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+    ];
+    // Empty, then not a VIN.
+    for alone in [single("62 F1 90"), single("62 F1 90 FF")] {
+        for lines in [[grouped.clone(), alone.clone()], [alone, grouped.clone()]] {
+            assert_eq!(drafted(&lines.concat()).notes, expected, "{lines:?}");
+        }
+    }
+    // Refused too, it still gets the VIN's note alone.
+    let refused = single("7F 22 31");
+    let lines = [grouped.clone(), single("62 F1 90"), refused.clone()].concat();
+    assert_eq!(drafted(&lines).notes, expected);
+    // Only refused, it is noted as that.
+    assert_eq!(
+        drafted(&[grouped.clone(), refused].concat()).notes,
+        [
+            format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+            "module 710: left out DID F190, refused when asked for by itself".to_owned(),
+        ]
+    );
+    // A filler VIN is a good read, of the length it has.
+    let filler = read("710", "77A", 0xF190, &[b'-'; 17]);
+    let draft = drafted(&[grouped, filler].concat());
+    assert_eq!(listed(&draft), [0xF190]);
+    assert_eq!(
+        draft.notes,
+        [format!("module 710: left out DID F187, {GROUPED_ONLY}")]
     );
 }
 
