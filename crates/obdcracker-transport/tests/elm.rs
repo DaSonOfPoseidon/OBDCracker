@@ -95,7 +95,48 @@ mod setup {
         stn.sti = Some("STN2232 v5.12.4".into());
         let mut all = commands_for(car());
         all.extend(commands_for(stn));
+        // Sub-addressed modules: an ELM327, an STN with `STCAF`, and one that lacks it.
+        for (sti, stcaf_unsupported) in [(None, false), (Some(()), false), (Some(()), true)] {
+            let mut adapter = car();
+            adapter.sti = sti.map(|()| "STN2232 v5.12.4".into());
+            adapter.stcaf_unsupported = stcaf_unsupported;
+            all.extend(sub_address_commands_for(adapter));
+        }
         all
+    }
+
+    // Two modules behind 750 in turn, then a module of its own, on a fast and on a slow link.
+    fn sub_address_commands_for(adapter: FakeElm) -> Vec<String> {
+        let behind = |address| ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: Some(address),
+        };
+        let narrowed = Policy::read_only()
+            .narrowed_to(&[behind(0x2A), behind(0x40)])
+            .unwrap();
+        let mut link = FakeLink::new(adapter);
+        link.byte_rate = Some(960);
+        let mut elm = Elm::connect(link).unwrap();
+        for address in [0x2A, 0x40] {
+            let request = narrowed
+                .approve(
+                    Protocol::Uds,
+                    Target::physical_extended(0x750, address),
+                    &[0x22, 0xF1, 0x87],
+                )
+                .unwrap();
+            elm.send(&request).unwrap();
+            while elm.recv(Duration::from_secs(1)).is_ok() {}
+        }
+        elm.send(&approve(Target::ObdFunctional, &[0x09, 0x02]))
+            .unwrap();
+        while elm.recv(Duration::from_secs(1)).is_ok() {}
+        commands(&elm)
+            .iter()
+            .filter(|c| !c.bytes().all(|b| b.is_ascii_hexdigit()))
+            .cloned()
+            .collect()
     }
 
     fn commands_for(adapter: FakeElm) -> Vec<String> {
@@ -194,6 +235,17 @@ mod setup {
             "ATCRA17FE0076",
             "ATCRA17FE00XX",
             "STPTO5000",
+            "ATTA2A",
+            "ATTA40",
+            "ATTAF1",
+            "ATCEA2A",
+            "ATCEA40",
+            "ATCEA",
+            "STCAF2,2A",
+            "STCAF2,40",
+            "STCAF0",
+            "ATFCSD2A30001F",
+            "ATFCSD4030001F",
         ] {
             assert!(
                 commands.iter().any(|c| c == expected),
@@ -202,15 +254,16 @@ mod setup {
         }
         // `ATCAF0`/`ATCAF1` are written guarded, their echo checked before the carriage return
         // (`a_misheard_caf0_never_reaches_the_bus`), so a flip in them never gets that far.
-        // `STPX` lines are written the same way (`stpx::no_single_bit_error_in_the_stpx_line_sends_a_different_request`).
+        // `STPX` lines are written the same way (`stpx::no_single_bit_error_in_the_stpx_line_sends_a_different_request`),
+        // and so is `ATCEA` (`failures::a_misheard_at_cea_never_reaches_the_bus` in
+        // `elm_sub_address.rs`).
         assert!(
             commands.iter().any(|c| c.starts_with("STPXD:")),
             "{commands:?}"
         );
-        for command in commands
-            .iter()
-            .filter(|c| !c.starts_with("ATCAF") && !c.starts_with("STPX"))
-        {
+        for command in commands.iter().filter(|c| {
+            !c.starts_with("ATCAF") && !c.starts_with("ATCEA") && !c.starts_with("STPX")
+        }) {
             let line = format!("{command}\r");
             for index in 0..line.len() {
                 for bit in 0..8 {
@@ -8162,23 +8215,18 @@ mod sub_address {
     }
 
     #[test]
-    fn is_refused_before_the_adapter_hears_anything() {
+    fn a_request_over_one_frame_is_refused_before_the_adapter_hears_anything() {
         // A plain ELM327 and an STN, which send a long request different ways.
         for sti in [None, Some("STN2232 v5.12.4")] {
             let mut adapter = car();
             adapter.sti = sti.map(Into::into);
             let mut elm = connect(adapter);
             let before = commands(&elm).to_vec();
-            for payload in [
-                &[0x22, 0xF1, 0x87][..],
-                &[0x22, 0xF1, 0x87, 0xF1, 0x89, 0xF1, 0x90],
-            ] {
-                let refused = elm.send(&radar(payload));
-                assert!(
-                    matches!(&refused, Err(Error::Adapter(why)) if why.contains("sub-addressed")),
-                    "{refused:?}"
-                );
-            }
+            let refused = elm.send(&radar(&[0x22, 0xF1, 0x87, 0xF1, 0x89, 0xF1, 0x90]));
+            assert!(
+                matches!(&refused, Err(Error::Adapter(why)) if why.contains("sub-addressed")),
+                "{refused:?}"
+            );
             assert_eq!(commands(&elm), before);
             assert_eq!(elm.link().elm.sent, []);
             // The driver is still usable.
