@@ -122,8 +122,8 @@ off:
 | not reported (`gs_usb`, SocketCAN, a clone that prints `?`) | a note that the battery isn't checked; the command goes on |
 
 A voltage equal to a threshold is on its good side: exactly 12.2 V prints nothing, and exactly 11.8 V is only a
-warning. A **long command** is a `sweep` of more than 256 DIDs (exactly 256 is short), `scan --discover --wide`, or a
-`live` run with no `--duration` or one over 5 minutes (exactly 5 minutes is short).
+warning. A **long command** is a `sweep` of more than 256 DIDs (exactly 256 is short), `scan --discover --wide`, `scan
+--discover-extended`, or a `live` run with no `--duration` or one over 5 minutes (exactly 5 minutes is short).
 
 While a long command runs, the voltage is read again every 50 requests (`live`: every 50 polls or 30 s, whichever comes
 first), and a reading under 11.8 V stops it: `sweep` and the discovery passes print what they found and exit with
@@ -220,10 +220,11 @@ documents give it an [`address`](json.md#field-forms) field.
 
 Through an ELM327, a request to such a module is at most 6 bytes ([why](elm327.md#sub-addressed-modules); no real
 adapter or car has confirmed it). `scan` and `live` split their own DID reads into two DIDs a request. `read-dids` sends
-the one request you ask for, so it takes 2 DIDs there: a longer read is refused before anything is written, with status
-1. The other backends send it in segments.
+the one request you ask for, so it takes 2 DIDs there: a longer read is refused before its request is written, with
+status 1. With `--profile`, the [VIN check](#checking-the-car-against---profile) has been sent by then. The other
+backends send it in segments.
 
-Discovery doesn't look for modules behind an extended address: only the profile's are read.
+`scan` reads the modules the profile lists; [`scan --discover-extended`](#--discover-extended) looks for the rest.
 
 ## `fingerprint`
 
@@ -368,17 +369,22 @@ along with the profile's modules. An ID in the range that another one is answere
 ([details](profiles.md#discovery-ranges)). On the A7 the range is 0x700 to 0x769, replies at +0x6A. A module whose
 request ID is past 0x769 isn't found by that pass.
 
-### `--discover --patient-ids`
+### `--patient-ids`
 
 ```sh
 obdcracker --profile a7 scan --discover --patient-ids 71D,755  # and ask these again, patiently
+obdcracker --profile body.toml scan --discover-extended --patient-ids 750/2A
 ```
 
-After the first pass, asks each listed request ID that didn't answer again, waiting up to 5 s for each (about 1 s on
-a plain ELM327), for a module that answers slowly. The A7 gateway's tables list 71D and 755 as request IDs (#169).
-Each ID is three hex digits and must be one the first pass asks, listed once; anything else is refused before anything
-is sent. That includes an ID that modules [behind an extended address](#modules-behind-an-extended-address) use, such as
-750: the first pass doesn't ask it. With `--wide`, the recheck before the wide pass skips the IDs already asked here.
+With `--discover` or `--discover-extended`. After that pass, asks again each one listed here that didn't answer,
+waiting up to 5 s for each (about 1 s on a plain ELM327), for a module that answers slowly. The A7 gateway's tables
+list 71D and 755 as request IDs (#169).
+
+A request ID of `--discover` is three hex digits. An address of [`--discover-extended`](#--discover-extended) is the
+request ID, `/` and two hex digits, such as `750/2A`. Each must be one its pass asks, listed once, with that pass's
+flag given; anything else is refused before anything is sent. A bare `750` is refused when the profile's
+`[discovery_extended]` table shares it: give the address too. With `--wide`, the recheck before the wide pass skips the
+IDs already asked here.
 
 ### `--discover --wide`
 
@@ -407,6 +413,27 @@ Looks on 29-bit CAN IDs, as `--discover` does on 11-bit ones: the part number (`
 profile's 29-bit discovery range, then a scan of whatever answered. On the A7 that's VAG's 0x17FC0000 to 0x17FC00FF,
 replies on 0x17FE00xx (256 reads, about 4 minutes on an ELM adapter). The adapter switches to 29-bit CAN for them and
 back. It can run with `--discover` or alone. Whether the A7 has any module on these IDs is unknown (#89).
+
+### `--discover-extended`
+
+```sh
+obdcracker --profile body.toml scan --discover-extended  # look behind a shared CAN ID
+```
+
+Looks for the modules behind a CAN ID that several share, told apart by their
+[extended address](#modules-behind-an-extended-address), as Toyota's `0x750`. The profile's
+[`[discovery_extended]`](profiles.md#discovery-ranges) table gives the request and reply IDs and the address range.
+Each address gets one part-number read (`22 F1 87`) through a policy narrowed to the profile's modules and those
+addresses, and only a reply from that address counts. The addresses the policy always refuses are never asked
+([why](safety.md#addressing)). Whatever answers, a refusal included, is printed as `758/2A found at 750/2A` and then
+scanned; one the profile doesn't list is named `module-750/2A`. `profile draft` turns the run's audit log into modules
+with an `extended_address`: `uds`, or `kwp2000` for one that only ever answered "service not supported"
+([rules](profiles.md#drafting-a-profile)).
+
+Through an ELM327 a silent address takes about 1.2 s, so a range of 0x08 to 0xFF (232 addresses) takes about 5
+minutes. It is a long command: refused on a low battery and stopped if the battery drops
+([Battery voltage](#battery-voltage)). It runs alone or with the other discovery passes. A profile without the table
+ends the command with status 2 and nothing sent. With `--dry-run` it prints the request to every address, in order.
 
 ### `--discover-tp20`
 

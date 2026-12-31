@@ -10,7 +10,9 @@ OBD-II emissions ECUs are found by broadcast: the mode 01 bitmap chain (PID 00, 
 a bitmap advertises, mode 09 PIDs 00 and 0A and modes 03, 07 and 0A go to the functional address, and every CAN ID that
 answers is an ECU. The freeze frame (mode 02, frame 0) and the mode 06 monitor-ID bitmaps are then broadcast too, and their
 replies kept only for the ECUs found so far (none known, none sent). The policy approves every mode 01 PID up front, but one no bitmap lists is never sent. Other modules are
-not discovered by `scan`; the caller gives it the modules to read (from a vehicle profile).
+not discovered by `scan`; the caller gives it the modules to read (from a vehicle profile). `discover` looks for them
+with one `22 F1 87` to each candidate request ID, or to each extended address behind a shared one
+(`Profile::candidates_extended`), where only a reply from that address counts.
 
 Mode 09 PIDs 0A (04 and 06 in `fingerprint`, 02 in `read_vin`) and modes 03, 07 and 0A can have long, multi-frame replies. Where the transport
 says broadcasts can overflow (`Transport::broadcasts_can_overflow`: the ELM driver on every plain ELM327, and on an STN

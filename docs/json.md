@@ -268,8 +268,8 @@ no value is stored (a VIN of 17 dashes).
 - A profile's names for DTCs (`[[module.dtc]]`) are in the text output only.
 - `answered` is whether the module answered anything at all, a refusal included.
 - **What isn't in it:** the discovery passes, the TP2.0 pass and the gateway's installed-module list are written to
-  stderr. A module that `--discover` or `--discover-29bit` found and the profile doesn't list is in `modules`, named
-  `module-<request ID>`.
+  stderr. A module that `--discover`, `--discover-29bit` or `--discover-extended` found and the profile doesn't list is in
+  `modules`, named `module-<request ID>`, with the address after it for one behind a shared ID (`module-750/2A`).
 
 ### `sweep`
 

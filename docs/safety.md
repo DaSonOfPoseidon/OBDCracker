@@ -82,6 +82,11 @@ clearing requests it may let a module accept stay locked by their own tiers.
   same, for requests of one frame only, and turns that off before any other request
   ([elm327.md](elm327.md#sub-addressed-modules); no real adapter or car has confirmed it). `DryRun` prints its
   frames, address byte first.
+- **Looking behind a shared ID:** `scan --discover-extended` asks `22 F1 87`, a T0 read, once at each address of a
+  profile's [`[discovery_extended]`](profiles.md#discovery-ranges) range (twice for one `--patient-ids` names that
+  stayed silent), through a policy narrowed to the listed modules and those addresses. An address refused above is
+  left out of the range, so it is never asked, and no discovery pass sends a request without an address byte to the
+  table's IDs.
 - **Narrowing to a profile:** a request must go to one of its modules' request IDs, with that module's extended
   address or none as it has, never to a reply ID. An extended address goes with 11-bit IDs only, and a request ID is
   used either with addresses or without. A module's reply ID must have its request ID's width: for 11-bit,
@@ -167,8 +172,8 @@ What the tools do with it today (the CLI's rules are in [usage](usage.md#battery
 
 - Before any command that talks to the car, the CLI reads the voltage through the audited transport, so the reading
   is in the audit log, and warns when it is low or can't be read.
-- Long commands (a sweep of over 256 DIDs, `scan --discover --wide`, a `live` run with no `--duration` or one over 5
-  minutes) are refused below 11.8 V unless `--force-low-voltage` is given, and while they run the voltage is read again
+- Long commands (a sweep of over 256 DIDs, `scan --discover --wide`, `scan --discover-extended`, a `live` run with no
+  `--duration` or one over 5 minutes) are refused below 11.8 V unless `--force-low-voltage` is given, and while they run the voltage is read again
   every 50 requests (`live`: every 50 polls or 30 s). A reading below 11.8 V stops the run with what it found; a sweep
   leaves its extended session as it ends any other way. The sweep's and the discovery's are the library's
   `VoltageWatch` on `SweepOptions` and `DiscoverOptions`, so a program that imports the crates can use the same guard;

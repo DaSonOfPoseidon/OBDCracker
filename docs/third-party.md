@@ -34,7 +34,7 @@ fourth, in the A7 profile). What the tests check and what they don't:
   and Toyota's 0x7E0 engine). The policy knows a reply ID only for 0x7E0..=0x7E7 and 29-bit IDs, so any other
   Toyota module needs a profile that lists it.
 - **Extended addressing** (Toyota 0x750 + sub-address) is checked at the decoder level, and the `F181` replies behind a
-  sub-address are also read back from the simulator through the policy. Nothing of it has met a car (#112).
+  sub-address are also read back from the simulator through the policy. Nothing of it has met a car (#96).
 - **KWP2000 `1A 88 01`**, which Toyota's ABS, EPS, DSU, radar and camera answer, isn't a request the policy
   approves: it allows `1A` with exactly one option byte. The replies decode, but nothing can ask for them yet (#280).
 - **The cars** in the fixtures are the ones opendbc lists (the Camry is the 2018-20 XV70, not the 2014 XV50), so the
