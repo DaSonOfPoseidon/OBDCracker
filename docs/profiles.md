@@ -274,8 +274,9 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   request ID has two reply IDs. A pairing without an address is left out if any request or reply with one used its
   request or reply ID, so it isn't taken for a module behind it. Requests to an address the policy refuses
   ([0x01 to 0x07 and 0x10 to 0x1F](safety.md#addressing)) are skipped, with a note.
-- **Protocol:** `uds` when a `22` or `19` got a positive reply or a refusal other than `11` (service not supported).
-  `kwp2000` when `11` is all they got, which a comment marks unconfirmed.
+- **Protocol:** `uds` when a `22` or `19` got a positive reply or a refusal other than `10` (general reject) and `11`
+  (service not supported). Failing that, `kwp2000` when any got `11`, and `uds` when `10` is all they got; a comment
+  marks both unconfirmed.
 - **DIDs** are those read one at a time and answered. A read of several DIDs shows the module speaks UDS but gives no
   lengths, so its DIDs aren't listed: a scan with a profile that gives lengths reads in this way, so draft from a
   session without one. `length` is set only if every sample had it; remove it where the value's length can vary, since

@@ -206,6 +206,69 @@ fn the_protocol_follows_what_the_module_answered() {
     assert_eq!(only_module(&draft).protocol, Protocol::Uds);
 }
 
+// What module 710 is drafted as from these requests and replies, and the header's lines on it.
+fn protocol_of(exchanges: &[(&str, &str)]) -> (Protocol, String) {
+    let lines: Vec<String> = exchanges
+        .iter()
+        .flat_map(|&(request, reply)| [tx("710", request), rx("77A", reply)])
+        .collect();
+    let draft = drafted(&lines);
+    let about: Vec<&str> = draft
+        .header
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("module 710"))
+        .collect();
+    (only_module(&draft).protocol, about.join("\n"))
+}
+
+#[test]
+fn a_module_that_sent_only_general_rejects_is_unconfirmed() {
+    let did = ("22 F1 87", "7F 22 10");
+    let dtc = ("19 02 AF", "7F 19 10");
+    let pending = ("22 F1 87", "7F 22 78");
+    for exchanges in [&[did][..], &[dtc], &[did, dtc], &[pending, did]] {
+        let (protocol, header) = protocol_of(exchanges);
+        assert_eq!(protocol, Protocol::Uds, "{exchanges:?}");
+        assert_eq!(
+            header,
+            "module 710: uds is unconfirmed, it answered only \"general reject\" to UDS reads.",
+            "{exchanges:?}"
+        );
+    }
+    // Any other answer shows UDS, before or after.
+    for other in [("22 F1 89", "7F 22 31"), ("22 F1 89", "62 F1 89 41")] {
+        for exchanges in [[did, other], [other, did]] {
+            assert_eq!(
+                protocol_of(&exchanges),
+                (Protocol::Uds, String::new()),
+                "{exchanges:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn general_rejects_beside_service_not_supported_leave_kwp2000_unconfirmed() {
+    let rejected = ("22 F1 87", "7F 22 10");
+    let unsupported = ("19 02 AF", "7F 19 11");
+    for exchanges in [[rejected, unsupported], [unsupported, rejected]] {
+        let (protocol, header) = protocol_of(&exchanges);
+        assert_eq!(protocol, Protocol::Kwp2000, "{exchanges:?}");
+        assert_eq!(
+            header,
+            "module 710: kwp2000 is unconfirmed, it answered only \"service not supported\" and \
+             \"general reject\" to UDS reads.",
+            "{exchanges:?}"
+        );
+    }
+    let (_, header) = protocol_of(&[unsupported]);
+    assert_eq!(
+        header,
+        "module 710: kwp2000 is unconfirmed, it answered only \"service not supported\" to UDS reads."
+    );
+}
+
 #[test]
 fn a_module_that_answered_only_obd_is_a_note() {
     let draft = drafted(&[

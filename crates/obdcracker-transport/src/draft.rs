@@ -157,6 +157,8 @@ type Pair = (u32, u32, Option<u8>);
 struct Seen {
     uds: bool,
     unsupported: bool,
+    // A general reject says nothing about the protocol.
+    rejected: bool,
     obd: bool,
     dids: BTreeMap<u16, Samples>,
     extended_dids: BTreeSet<u16>,
@@ -319,6 +321,7 @@ impl<'a> Log<'a> {
         match sid {
             0x01..=LAST_OBD_SERVICE => seen.obd = true,
             0x19 | 0x22 if refusal == Some(Nrc::ServiceNotSupported) => seen.unsupported = true,
+            0x19 | 0x22 if refusal == Some(Nrc::GeneralReject) => seen.rejected = true,
             0x19 | 0x22 => seen.uds = true,
             0x10 if refusal.is_some() && !open.was_extended => {
                 self.extended.remove(&(request, address));
@@ -514,11 +517,22 @@ fn modules(
         let protocol = if seen.uds {
             Protocol::Uds
         } else if seen.unsupported {
+            let rejected = if seen.rejected {
+                " and \"general reject\""
+            } else {
+                ""
+            };
             header.push(format!(
                 "module {label}: kwp2000 is unconfirmed, it answered only \"service not \
-                 supported\" to UDS reads."
+                 supported\"{rejected} to UDS reads."
             ));
             Protocol::Kwp2000
+        } else if seen.rejected {
+            header.push(format!(
+                "module {label}: uds is unconfirmed, it answered only \"general reject\" to UDS \
+                 reads."
+            ));
+            Protocol::Uds
         } else {
             let only = if seen.obd {
                 "it answered only OBD-II"

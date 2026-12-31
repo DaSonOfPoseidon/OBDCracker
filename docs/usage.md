@@ -800,8 +800,9 @@ With no `--profile`, `scan` asks only the engine and transmission. To find the o
 
 Reads an [audit log](safety.md#audit-log) and prints a [vehicle profile](profiles.md#file-format) drafted from it on
 stdout: the modules that answered, the DIDs they gave and their lengths, the bitrate and the VIN's manufacturer code. It
-holds no other value the car gave. What was left out, and why, is on stderr. [The rules](profiles.md#drafting-a-profile)
-say what a draft takes from a log; read it through before using it.
+holds no other value the car gave. What was left out, and why, is on stderr. A comment in the draft marks a protocol
+the log couldn't confirm. [The rules](profiles.md#drafting-a-profile) say what a draft takes from a log; read it
+through before using it.
 
 - `--name <NAME>`: the profile's name (default `draft`).
 - `--bus-bitrate <BIT/S>`: the bus's bitrate, 250000 or 500000. Only a log of an ELM327/STN session says it, so give it
