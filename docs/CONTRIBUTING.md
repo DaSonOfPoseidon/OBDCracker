@@ -68,6 +68,8 @@ Label it `bug`, `documentation` or `enhancement`, and tag what it impacts:
 - **Its priority** (the maintainer sets it): `priority:high`, `priority:medium` or `priority:low`. Ready issues
   are worked in that order, then oldest first.
 
+A [car-session issue](#car-session-issues) also needs the standard instructions.
+
 Only fix it in the same change if it blocks your task, and then reference it in the commit (`fixes #N`).
 
 ### Blocked issues
@@ -95,6 +97,49 @@ issue. `scripts/pr-gate.sh` reads only the links, so keep both in step whenever 
 - **Reviewing the issue list:** run `scripts/pr-gate.sh`. Its last list shows open issues whose label and links
   disagree: `status:blocked` with no open blocker linked, or an open blocker linked without `status:blocked`. Fix
   each one on the issue.
+
+## Car-session issues
+
+A car-session issue is the full instructions for whoever runs the session, often an agent, so it must be
+self-contained. Copy the two parts below into every one, with the part-number example in step 3 changed for the make.
+
+### Redact before uploading
+
+A secret gist linked from this public issue can be opened by anyone, so redact the files **before** the first upload.
+A gist keeps its history: editing a file later doesn't remove what was in it.
+
+1. Keep the untouched originals in a private folder on the computer. Redact copies, and upload only the copies.
+2. In every file (`.txt`, `.json`, `.jsonl`, `.csv`, `.toml`), replace these values wherever they appear, **both as
+   text and as hex bytes**:
+
+   | Value | Where it shows up | Replace with |
+   |---|---|---|
+   | VIN | `vin` output, `F190` lines, replies starting `49 02` or `62 F1 90` | `[VIN REDACTED]` / `[VIN HEX REDACTED]` |
+   | VIN serial (its last 6 characters) | `serial:` in `vin` output, `serial` in its JSON | `[SERIAL REDACTED]` |
+   | Module serial numbers | `F18C` lines, replies starting `62 F1 8C` | `[MODULE SERIAL REDACTED]` / `[MODULE SERIAL HEX REDACTED]` |
+   | Any other number unique to this car: IMEI, ICCID, phone number, MAC address, key ID | any module, above all the telematics unit | `[ID REDACTED]` |
+
+3. Keep everything else: request and reply IDs, service and DID bytes, refusal codes, DTCs, timestamps, CALIDs and
+   CVNs. If a serial starts with a clear Toyota part number (such as `89661-xxxxx`), keep that part and redact the
+   rest. If unsure, redact the whole value.
+4. **Check it.** Take each original value and search the copies for it as text, as spaced hex and as unspaced hex.
+   Every search must find nothing. A search misses a value split over several CAN frames, so also read the lines that
+   hold single frames (`unread`, `heard`, `tx_frame` and `rx_frame` in the audit logs, and `monitor` output) and redact
+   the data bytes of every frame of a reply that carries one of these values. Each `.jsonl` line must still parse as
+   JSON.
+5. If something slips through, delete the gist and upload a new one. Don't edit it.
+
+### Check the summary against the files
+
+Before posting the summary, search every output file, not only the plain scan, and quote what you find:
+
+- each line that names a DTC: a module's ` DTC ` lines, with its module and status, and an OBD-II ECU's `stored DTCs`,
+  `pending DTCs`, `permanent DTCs` and `freeze frame stored by` lines, with its CAN ID. Write "no DTCs" only if no
+  module or ECU in any file lists one.
+- each `"dir":"err"` line in the audit logs.
+
+For each finding, say what the log shows and keep any guess about the cause separate. In the summary, say which kinds
+of value were redacted, never the values.
 
 ## Before opening a pull request
 

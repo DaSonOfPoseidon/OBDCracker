@@ -80,7 +80,7 @@ clearing requests it may let a module accept stay locked by their own tiers.
 - **Who sends to an extended address:** the raw CAN backends (gs_usb, SocketCAN) and the simulator put the address
   first in every frame, flow control included, and give it on the reply. The ELM327/STN driver has the adapter do the
   same, for requests of one frame only, and turns that off before any other request
-  ([elm327.md](elm327.md#sub-addressed-modules); no real adapter or car has confirmed it). `DryRun` prints its
+  ([elm327.md](elm327.md#sub-addressed-modules); confirmed on a car with an STN, not with a plain ELM327). `DryRun` prints its
   frames, address byte first.
 - **Looking behind a shared ID:** `scan --discover-extended` asks `22 F1 87`, a T0 read, once at each address of a
   profile's [`[discovery_extended]`](profiles.md#discovery-ranges) range (twice for one `--patient-ids` names that
