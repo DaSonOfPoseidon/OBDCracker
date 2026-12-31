@@ -282,7 +282,7 @@ enum Command {
         #[arg(long)]
         discover_extended: bool,
         /// After the scan, look for VW TP2.0 modules: send a channel setup to each module in the
-        /// profile's TP2.0 list (on the A7, those silent on ISO-TP), by its TP2.0 number, show
+        /// profile's TP2.0 list (on the A7, those silent on ISO-TP but the MMI), by its number, show
         /// the channel each one gives, and close it again (A8). Then read each
         /// module's identification (KWP2000 1A 9B, after VAG's session request 10 89) on a
         /// channel of its own, closed the same way. A module that answers 1A 9B with "service
