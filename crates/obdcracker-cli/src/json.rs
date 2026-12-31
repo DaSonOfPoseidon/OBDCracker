@@ -7,6 +7,7 @@ use obdcracker_transport::elm::AdapterInfo;
 use obdcracker_transport::fingerprint::{ReadError, UdsModule};
 use obdcracker_transport::json;
 use obdcracker_transport::read_dids::DidsData;
+use obdcracker_transport::read_local::LocalReads;
 use obdcracker_transport::sweep::Sweep;
 use serde::{Deserialize, Serialize};
 
@@ -110,6 +111,12 @@ pub(crate) struct ReadDidsReport {
     pub(crate) dids: Vec<u16>,
     #[serde(with = "json::outcome")]
     pub(crate) read: Result<DidsData, ReadError>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ReadLocalReport {
+    pub(crate) module: UdsModule,
+    pub(crate) local: LocalReads,
 }
 
 // What `diff` found. It isn't read back: `diff` refuses a document of its own.

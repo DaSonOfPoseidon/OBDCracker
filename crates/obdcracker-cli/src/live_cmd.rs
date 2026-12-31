@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use obdcracker_core::obd;
 use obdcracker_core::uds;
-use obdcracker_profile::{Decode, Profile};
+use obdcracker_profile::{Decode, Profile, Protocol};
 use obdcracker_safety::{Policy, SupplyVoltage, VoltageCheck, VoltageThresholds};
 use obdcracker_transport::fingerprint::{ReadError, id_label};
 use obdcracker_transport::live::{DidPoll, DidSample, LONGEST_INTERVAL, PollError, Poller, Sample};
@@ -472,7 +472,7 @@ fn did_polls(cli: &Cli, wanted: &[(String, u16)]) -> Result<(Vec<DidPoll>, TextD
     let mut polls = Vec::new();
     let mut texts = TextDids::new();
     for name in names {
-        let (module, _) = crate::profile_module(cli, name, "live")?;
+        let (module, _) = crate::profile_module(cli, name, "live", Protocol::Uds)?;
         let lengths = crate::module_did_lengths(cli, name);
         let dids = wanted
             .iter()

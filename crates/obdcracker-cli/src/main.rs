@@ -6,6 +6,7 @@ mod live_cmd;
 mod monitor_cmd;
 mod obd_modes;
 mod profile_cmd;
+mod read_local_cmd;
 mod update;
 mod vin_cmd;
 
@@ -142,8 +143,8 @@ struct Cli {
 
     /// The vehicle profile that gives module addresses: a built-in one by name (a7, venza), else a
     /// profile file (docs/profiles.md) [default: the --sim profile, else the OBD-II engine and
-    /// transmission IDs]. Before `fingerprint`, `scan`, `sweep`, `read-dids`, `dtc` and `live`,
-    /// the car's VIN is read and checked against the profile (see --ignore-vin-mismatch)
+    /// transmission IDs]. Before `fingerprint`, `scan`, `sweep`, `read-dids`, `read-local`, `dtc`
+    /// and `live`, the car's VIN is read and checked against the profile (see --ignore-vin-mismatch)
     #[arg(long, value_name = "PROFILE",
           value_parser = OsStringValueParser::new().try_map(|given| load_profile(&given)))]
     profile: Option<ChosenProfile>,
@@ -168,14 +169,15 @@ struct Cli {
     force_low_voltage: bool,
 
     /// Go on although the car's VIN isn't the one --profile fits, or couldn't be read. Before
-    /// `fingerprint`, `scan`, `sweep`, `read-dids`, `dtc` and `live`, a given --profile makes the
-    /// tool read the VIN (mode 09 PID 02) and stop when it doesn't match, when no ECU gives one,
+    /// `fingerprint`, `scan`, `sweep`, `read-dids`, `read-local`, `dtc` and `live`, a given
+    /// --profile makes the tool read the VIN (mode 09 PID 02) and stop when it doesn't match, when no ECU gives one,
     /// or when ECUs give different ones. The mismatch is still printed, as a warning
     #[arg(long, requires = "profile")]
     ignore_vin_mismatch: bool,
 
     /// Print one JSON document on stdout instead of text (docs/json.md), for `vin`, `fingerprint`,
-    /// `scan`, `sweep`, `read-dids`, `dtc`, `adapter` and `ports`, and for the changes `diff`
+    /// `scan`, `sweep`, `read-dids`, `read-local`, `dtc`, `adapter` and `ports`, and for the changes
+    /// `diff`
     /// finds. Notes and warnings stay on stderr. Not with --dry-run, which prints the frames it
     /// would send, or `update`
     #[arg(long, conflicts_with = "dry_run")]
@@ -331,6 +333,29 @@ enum Command {
         /// repeats
         #[arg(long, value_delimiter = ',', required = true, value_parser = parse_did)]
         did: Vec<u16>,
+    },
+    /// Read a KWP2000 module's identification (1A), local identifiers (21) and DTCs (18), one
+    /// request each in that order, such as `--module engine --ident 88,9B --local 01,02 --dtcs`.
+    /// Reads only. Needs a profile (--profile or --sim) that lists the module as kwp2000. Nothing
+    /// in a reply is decoded. At most 32 requests; two in a row without a reply stop the rest
+    #[command(group(ArgGroup::new("reads")
+        .args(["ident", "local", "dtcs"])
+        .required(true)
+        .multiple(true)))]
+    ReadLocal {
+        /// The module's name in the profile, such as "engine"
+        #[arg(long)]
+        module: String,
+        /// The identification options to read (1A), as two hex digits each, comma-separated, no
+        /// repeats
+        #[arg(long, value_delimiter = ',', value_parser = parse_local_byte)]
+        ident: Vec<u8>,
+        /// The local identifiers to read (21), as two hex digits each, comma-separated, no repeats
+        #[arg(long, value_delimiter = ',', value_parser = parse_local_byte)]
+        local: Vec<u8>,
+        /// Read the DTCs of every group (18 00 FF 00)
+        #[arg(long)]
+        dtcs: bool,
     },
     /// Read mode 01 PIDs and profile DIDs again and again, such as `--pid 0C,0D,05,0B --interval
     /// 250ms --duration 60s --csv drive.csv`. Shows a table that is drawn again in place on a
@@ -1131,6 +1156,9 @@ fn run<T: Transport>(cli: &Cli, transport: T, link: &str, timing: Timing, elm: b
     if let Command::ReadDids { module, did } = &cli.command {
         return run_read_dids(cli, &mut transport, timing, module, did, elm);
     }
+    if let Command::ReadLocal { .. } = cli.command {
+        return read_local_cmd::run(cli, &mut transport, timing);
+    }
     if let Command::Live { .. } = cli.command {
         return live_cmd::run(cli, &mut transport, timing, elm);
     }
@@ -1144,6 +1172,7 @@ fn run<T: Transport>(cli: &Cli, transport: T, link: &str, timing: Timing, elm: b
         | Command::Sweep { .. }
         | Command::Dtc { .. }
         | Command::ReadDids { .. }
+        | Command::ReadLocal { .. }
         | Command::Live { .. }
         | Command::Monitor { .. }
         | Command::Update { .. }
@@ -1456,7 +1485,13 @@ fn parse_did_range(text: &str) -> Result<(u16, u16), String> {
     Ok((first, last))
 }
 
-fn profile_module(cli: &Cli, name: &str, command: &str) -> Result<(UdsModule, Policy), String> {
+// The profile's module `name`, which must speak `protocol`, and the profile's policy.
+fn profile_module(
+    cli: &Cli,
+    name: &str,
+    command: &str,
+    protocol: Protocol,
+) -> Result<(UdsModule, Policy), String> {
     let Some(chosen) = profile_or_sim(cli) else {
         return Err(format!(
             "{command} needs a profile that lists the module (--profile or --sim)"
@@ -1466,8 +1501,20 @@ fn profile_module(cli: &Cli, name: &str, command: &str) -> Result<(UdsModule, Po
         .profile
         .module(name)
         .ok_or_else(|| format!("profile {} has no module named {name:?}", chosen.name))?;
-    if module.protocol != Protocol::Uds {
-        return Err(format!("{name} isn't plain UDS, which {command} needs"));
+    if module.protocol != protocol {
+        let needed = match protocol {
+            Protocol::Uds => "plain UDS",
+            Protocol::Kwp2000 => "a kwp2000 module",
+            Protocol::Tp20 => "a tp20 module",
+        };
+        let instead = match module.protocol {
+            Protocol::Uds => "it is uds, which read-dids, sweep, dtc and live read",
+            Protocol::Kwp2000 => "it is kwp2000, which read-local reads",
+            Protocol::Tp20 => "it is tp20: see scan --discover-tp20",
+        };
+        return Err(format!(
+            "{name} isn't {needed}, which {command} needs: {instead}"
+        ));
     }
     let module = UdsModule {
         name: module.name.clone(),
@@ -1574,7 +1621,7 @@ fn run_dtc<T: Transport>(
     code: UdsDtc,
     record: u8,
 ) -> ExitCode {
-    let (module, policy) = match profile_module(cli, name, "dtc") {
+    let (module, policy) = match profile_module(cli, name, "dtc", Protocol::Uds) {
         Ok(found) => found,
         Err(e) => {
             eprintln!("{e}");
@@ -1716,6 +1763,17 @@ const SINGLE_FRAME_DIDS: usize = 3;
 // And for a module with an extended address, whose byte leaves 6.
 const EXTENDED_FRAME_DIDS: usize = 2;
 
+// Exactly two hex digits: a KWP2000 identification option or local identifier.
+fn parse_local_byte(text: &str) -> Result<u8, String> {
+    if text.len() == 2 && is_hex(text) {
+        u8::from_str_radix(text, 16).map_err(|e| e.to_string())
+    } else {
+        Err(format!(
+            "{text:?} isn't a byte: give two hex digits, such as 88"
+        ))
+    }
+}
+
 // Four hex digits: `F18` could be 0F18 or F180, and a DID read of the wrong one is still a read.
 fn parse_did(text: &str) -> Result<u16, String> {
     if text.len() == 4 && is_hex(text) {
@@ -1806,7 +1864,7 @@ fn run_read_dids<T: Transport>(
     dids: &[u16],
     elm: bool,
 ) -> ExitCode {
-    let (module, policy) = match profile_module(cli, name, "read-dids") {
+    let (module, policy) = match profile_module(cli, name, "read-dids", Protocol::Uds) {
         Ok(found) => found,
         Err(e) => {
             eprintln!("{e}");
@@ -1946,7 +2004,7 @@ fn run_sweep<T: Transport>(
     (first, last): (u16, u16),
     options: &SweepOptions,
 ) -> ExitCode {
-    let (module, policy) = match profile_module(cli, name, "sweep") {
+    let (module, policy) = match profile_module(cli, name, "sweep", Protocol::Uds) {
         Ok(found) => found,
         Err(e) => {
             eprintln!("{e}");
@@ -2738,6 +2796,18 @@ fn tp20_identification<T: Transport>(
     }
 }
 
+fn is_printable(byte: u8) -> bool {
+    byte == b' ' || byte.is_ascii_graphic()
+}
+
+// A module's bytes as text, with a dot for each one that isn't printable ASCII.
+fn dotted_text(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&b| if is_printable(b) { char::from(b) } else { '.' })
+        .collect()
+}
+
 enum Identified {
     Shown(Identification),
     // The channel closed after the session request failed, for this reason.
@@ -2827,19 +2897,7 @@ fn identification_on_channel<T: Transport>(
                 hex(&answer)
             ),
             // The rest of its record is VAG's: shown as bytes, and as text where printable.
-            Ok([_, rest @ ..]) => {
-                let text: String = rest
-                    .iter()
-                    .map(|&b| {
-                        if b == b' ' || b.is_ascii_graphic() {
-                            char::from(b)
-                        } else {
-                            '.'
-                        }
-                    })
-                    .collect();
-                format!("[{}] \"{text}\"", hex(&answer))
-            }
+            Ok([_, rest @ ..]) => format!("[{}] \"{}\"", hex(&answer), dotted_text(rest)),
         },
     };
     Ok(Identified::Shown(Identification {
