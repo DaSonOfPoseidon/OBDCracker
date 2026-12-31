@@ -155,7 +155,9 @@ Toyotas):
   a note. A range that asks nothing else is an error.
 - `wide_last_request_id` (optional) ends a second, wider pass. It starts right after `last_request_id`, with the same
   reply offset, and must lie within the first pass's reply IDs (the only IDs the first pass can show no module answers
-  on), up to 0x7FF. It can't follow a range with some of its own reply IDs in it, as on Toyotas. The wide pass skips any
+  on), up to 0x7FF. It can't follow a range that skips an ID because an earlier one is answered on it (0x7DF included),
+  as a long Toyota range does. A reply ID that is a listed module's request ID doesn't count, since the ID answered
+  there isn't asked. The wide pass skips any
   OBD-II ID (0x7DF..=0x7EF), the `[discovery_extended]` IDs and any ID a known module (listed, or found by the first
   pass) uses, except a candidate that is exactly a known module's request and reply pair. A module that exists and stayed silent in the first pass may still
   own one of its IDs, so the wide pass can send on that module's reply ID. It is opt-in: a stray read there is a frame
