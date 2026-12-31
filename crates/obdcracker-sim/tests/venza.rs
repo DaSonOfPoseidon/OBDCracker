@@ -189,6 +189,23 @@ fn the_fixture_holds_nothing_the_car_didnt_show() {
                 "{name}: the car sent no DID {id:04X}"
             );
         }
+        let hex = |value: &toml::Value| -> Vec<u8> {
+            value
+                .as_str()
+                .unwrap()
+                .split(' ')
+                .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+                .collect()
+        };
+        for raw in tables("raw") {
+            let (request, reply) = (hex(&raw["request"]), hex(&raw["reply"]));
+            assert!(
+                replies
+                    .iter()
+                    .any(|r| r.request == request && r.reply == reply),
+                "{name}: the car never answered {request:02X?} with {reply:02X?}"
+            );
+        }
         for dtc in tables("dtc") {
             let code = u32::try_from(dtc["code"].as_integer().unwrap()).unwrap();
             let status = u8::try_from(dtc["status"].as_integer().unwrap()).unwrap();
