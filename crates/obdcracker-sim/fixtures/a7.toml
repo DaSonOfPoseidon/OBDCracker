@@ -19,13 +19,18 @@
 # - The night vision module refused F190 with NRC 0x22 (conditions not correct), not 0x31. Asked for
 #   its DTC's snapshots and extended data (car session 13, #349), it refused the first and answered
 #   the second (`[[ecu.raw]]`).
+# - Asked for the same in that session, the gateway refused 0016A0's snapshots with NRC 0x13 and
+#   sent no extended records. The ACC refused the snapshots of 002900 and 003900 with NRC 0x12, and
+#   their extended data came back with status FF, though its DTC list says 01, and no records
+#   (`[[ecu.raw]]`).
 #
 # Differences from the car, because the sim can't express them yet:
 # - The engine also lists mode 09 PID 0B in its PID 00 bitmap; the sim builds that bitmap from the
 #   PIDs it has, so 0B is missing.
-# - Whether another module answers ReadDTCInformation 0x0A (supported DTCs) or 0x04/0x06 (a DTC's
-#   snapshots and extended data) is untested; only 0x02 is listed, plus 0x01 for the one module
-#   that answered it (the sensor cluster). The others refused 0x01 (NRC 0x12).
+# - Whether a module answers ReadDTCInformation 0x0A (supported DTCs) is untested, and so is
+#   0x04/0x06 (a DTC's snapshots and extended data) for any module and DTC not named above (the
+#   ACC's 025200 among them). Only 0x02 is listed, plus 0x01 for the one module that answered it
+#   (the sensor cluster). The others refused 0x01 (NRC 0x12).
 # - The head-up display answers `10 03` with P2* 2000 ms (`50 03 00 32 00 C8`, #86); the sim
 #   answers every module with the standard 5000 ms (`00 32 01 F4`).
 #
@@ -516,6 +521,14 @@ dtc = [
   { code = 0x0026A0, status = 0x10 },
   { code = 0x002041, status = 0x10 },
 ]
+
+[[ecu.raw]]
+request = "19 04 00 16 A0 FF"
+reply = "7F 19 13"
+
+[[ecu.raw]]
+request = "19 06 00 16 A0 FF"
+reply = "59 06 00 16 A0 01"
 
 [[ecu.did]]
 id = 0xF187
@@ -1385,6 +1398,14 @@ dtc = [
   { code = 0x003900, status = 0x01 },
   { code = 0x025200, status = 0x01 },
 ]
+
+[[ecu.raw]]
+request = "19 06 00 29 00 FF"
+reply = "59 06 00 29 00 FF"
+
+[[ecu.raw]]
+request = "19 06 00 39 00 FF"
+reply = "59 06 00 39 00 FF"
 
 [[ecu.did]]
 id = 0xF187

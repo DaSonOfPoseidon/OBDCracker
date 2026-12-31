@@ -470,8 +470,53 @@ fn a_dtcs_detail_is_its_status_with_no_records() {
     let reply = ask_one(&mut bus, ENGINE, &[0x19, 0x04, 0x02, 0x99, 0x00]);
     assert_eq!(nrc(&reply, 0x19), Nrc::IncorrectMessageLength);
     let mut bus = a7();
-    let reply = ask_one(&mut bus, GATEWAY, &uds::dtc_snapshots(missing, 0xFF));
+    let reply = ask_one(&mut bus, INSTRUMENTS, &uds::dtc_snapshots(missing, 0xFF));
     assert_eq!(nrc(&reply, 0x19), Nrc::SubFunctionNotSupported);
+}
+
+#[test]
+fn a7_answers_dtc_detail_reads_as_the_car_did() {
+    // Car session 13 (#349): each request and the reply the car sent.
+    const ACC: Target = Target::Physical(0x757);
+    let mut bus = a7();
+    for (target, request, reply) in [
+        (
+            GATEWAY,
+            [0x19, 0x04, 0x00, 0x16, 0xA0, 0xFF],
+            &[0x7F, 0x19, 0x13][..],
+        ),
+        (
+            GATEWAY,
+            [0x19, 0x06, 0x00, 0x16, 0xA0, 0xFF],
+            &[0x59, 0x06, 0x00, 0x16, 0xA0, 0x01],
+        ),
+        (
+            ACC,
+            [0x19, 0x04, 0x00, 0x29, 0x00, 0xFF],
+            &[0x7F, 0x19, 0x12],
+        ),
+        (
+            ACC,
+            [0x19, 0x06, 0x00, 0x29, 0x00, 0xFF],
+            &[0x59, 0x06, 0x00, 0x29, 0x00, 0xFF],
+        ),
+        (
+            ACC,
+            [0x19, 0x04, 0x00, 0x39, 0x00, 0xFF],
+            &[0x7F, 0x19, 0x12],
+        ),
+        (
+            ACC,
+            [0x19, 0x06, 0x00, 0x39, 0x00, 0xFF],
+            &[0x59, 0x06, 0x00, 0x39, 0x00, 0xFF],
+        ),
+    ] {
+        assert_eq!(
+            ask_one(&mut bus, target, &request),
+            reply,
+            "{target:?} {request:02X?}"
+        );
+    }
 }
 
 #[test]
