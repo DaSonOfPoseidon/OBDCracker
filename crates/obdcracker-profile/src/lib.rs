@@ -864,8 +864,8 @@ impl Profile {
     /// The second, wider pass's candidates ([`Discovery::wide_last_request_id`]): each request ID
     /// after the discovery range with its reply ID, in order, leaving out any whose request or
     /// reply ID a known module uses another way or [`Profile::discovery_extended`] uses, any
-    /// OBD-II ID (0x7DF..=0x7EF), and any whose reply is past 0x7FF. Known modules are the profile's and `found`, which should be
-    /// everything the first pass found.
+    /// OBD-II ID (0x7DF..=0x7EF), and any whose reply is past 0x7FF. Known modules are the
+    /// profile's and `found`, which should be everything the first pass found.
     #[must_use]
     pub fn wide_candidates(&self, found: &[ModuleIds]) -> Vec<ModuleIds> {
         let Some(Discovery {

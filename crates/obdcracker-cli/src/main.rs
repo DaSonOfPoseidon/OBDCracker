@@ -159,9 +159,9 @@ struct Cli {
     sim_voltage_drop: Option<(usize, u32)>,
 
     /// Go on with a long command (a sweep of over 256 DIDs, `scan --discover --wide`, `scan
-    /// --discover-extended`, a `live` run with no --duration or over 5 minutes) although the adapter reports a battery voltage below
-    /// 11.8 V, and don't stop it if the voltage drops further. The voltage is still read, logged
-    /// and warned about
+    /// --discover-extended`, a `live` run with no --duration or over 5 minutes) although the
+    /// adapter reports a battery voltage below 11.8 V, and don't stop it if the voltage drops
+    /// further. The voltage is still read, logged and warned about
     #[arg(long)]
     force_low_voltage: bool,
 
@@ -2940,9 +2940,9 @@ fn discovery_setup(
     }
     if candidates.is_empty() {
         return Err(usage(format!(
-            "--discover has nothing to ask: every ID in {name}'s discovery range is one that \
-             modules behind an extended address use, or is answered on a listed module's request \
-             ID"
+            "--discover has nothing to ask: each ID in {name}'s discovery range, or its reply \
+             ID, is one that modules behind an extended address use, or is answered on a listed \
+             module's request ID"
         )));
     }
     if wide
