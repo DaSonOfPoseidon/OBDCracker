@@ -152,11 +152,18 @@ struct Samples {
 // The request ID, reply ID and extended address one module answered with.
 type Pair = (u32, u32, Option<u8>);
 
+// Refusals of a UDS read that don't show the module speaks UDS.
+#[derive(Default)]
+struct Unconfirming {
+    unsupported: bool,
+    rejected: bool,
+}
+
 // What one such pairing showed.
 #[derive(Default)]
 struct Seen {
     uds: bool,
-    unsupported: bool,
+    unconfirming: Unconfirming,
     obd: bool,
     dids: BTreeMap<u16, Samples>,
     extended_dids: BTreeSet<u16>,
@@ -165,9 +172,33 @@ struct Seen {
     malformed_dids: BTreeSet<u16>,
     // DIDs answered with no data.
     empty_dids: BTreeSet<u16>,
+    // DIDs asked for alone, and of those the ones refused and the ones answered "busy".
+    asked_alone: BTreeSet<u16>,
+    refused_dids: BTreeSet<u16>,
+    busy_dids: BTreeSet<u16>,
+    // The VIN DID, asked for alone, was answered with no VIN and no filler for one.
+    bad_vin: bool,
 }
 
 impl Seen {
+    // Counts what a final reply to a UDS read showed of the protocol.
+    fn uds_read(&mut self, refusal: Option<Nrc>) {
+        match refusal {
+            Some(Nrc::ServiceNotSupported) => self.unconfirming.unsupported = true,
+            Some(Nrc::GeneralReject) => self.unconfirming.rejected = true,
+            _ => self.uds = true,
+        }
+    }
+
+    // Counts the refusal of one DID's read. "Busy" refuses nothing about the DID.
+    fn refused_alone(&mut self, did: u16, refusal: Option<Nrc>) {
+        if refusal == Some(Nrc::BusyRepeatRequest) {
+            self.busy_dids.insert(did);
+        } else {
+            self.refused_dids.insert(did);
+        }
+    }
+
     // Counts one value of a DID. A VIN is checked before.
     fn sample(&mut self, did: u16, data: &[u8], extended: bool) {
         let text = uds::decode_text(data);
@@ -197,6 +228,8 @@ struct Log<'a> {
     // when it last heard or sent a frame.
     extended: BTreeMap<(u32, Option<u8>), u64>,
     pairs: BTreeMap<Pair, Seen>,
+    // The request ID, address and DID of each read of one DID, answered or not.
+    asked_alone: BTreeSet<(u32, Option<u8>, u16)>,
     // Every ID a request to or a reply from a sub-addressed module used.
     sub_addressed_ids: BTreeSet<u32>,
     // The request ID and address of each request the policy would refuse for its address.
@@ -245,6 +278,10 @@ impl<'a> Log<'a> {
             self.ignored
                 .insert("VW TP2.0 frames were skipped: a draft holds no TP2.0 module");
         } else {
+            if let [0x22, high, low] = *payload {
+                let did = u16::from_be_bytes([high, low]);
+                self.asked_alone.insert((id, address, did));
+            }
             self.open = Some(Request {
                 id,
                 address,
@@ -318,8 +355,7 @@ impl<'a> Log<'a> {
         }
         match sid {
             0x01..=LAST_OBD_SERVICE => seen.obd = true,
-            0x19 | 0x22 if refusal == Some(Nrc::ServiceNotSupported) => seen.unsupported = true,
-            0x19 | 0x22 => seen.uds = true,
+            0x19 | 0x22 => seen.uds_read(refusal),
             0x10 if refusal.is_some() && !open.was_extended => {
                 self.extended.remove(&(request, address));
             }
@@ -329,6 +365,9 @@ impl<'a> Log<'a> {
             _ => {}
         }
         if outcome.is_err() {
+            if let [0x22, high, low] = *open.payload {
+                seen.refused_alone(u16::from_be_bytes([high, low]), refusal);
+            }
             return Ok(());
         }
         let mut vin = None;
@@ -340,6 +379,7 @@ impl<'a> Log<'a> {
                         Ok(text) => vin = Some(text),
                         Err(_) if obd::is_vin_placeholder(data) => {}
                         Err(_) => {
+                            seen.bad_vin = true;
                             self.ignored.insert(BAD_VIN);
                             return Ok(());
                         }
@@ -347,6 +387,7 @@ impl<'a> Log<'a> {
                 }
                 seen.sample(did, data, self.extended.contains_key(&(request, address)));
             } else if did == uds::did::VIN {
+                seen.bad_vin = true;
                 self.ignored.insert(BAD_VIN);
             } else {
                 // The reply echoes the DID, so only the data can be missing.
@@ -384,7 +425,7 @@ impl<'a> Log<'a> {
         }
     }
 
-    fn draft(self, options: &Options) -> Result<Draft, DraftError> {
+    fn draft(mut self, options: &Options) -> Result<Draft, DraftError> {
         if !self.requested {
             return Err(DraftError::NoRequests);
         }
@@ -406,8 +447,9 @@ impl<'a> Log<'a> {
         let vin = self.vin.as_ref().and_then(|(vin, _)| vin.get(..3));
         header.push(match vin {
             Some(wmi) => format!("VIN: {wmi}{}", "*".repeat(14)),
-            None => "VIN: the log has no read of the VIN by itself, so there is no [vin] table."
-                .to_owned(),
+            None => {
+                "VIN: no read of the VIN by itself gave one, so there is no [vin] table.".to_owned()
+            }
         });
         let vin = vin.map(|wmi| VinRule {
             wmi: vec![wmi.to_owned()],
@@ -421,6 +463,10 @@ impl<'a> Log<'a> {
                 id_label(id, Some(address))
             )
         }));
+        for (&(request, _, address), seen) in &mut self.pairs {
+            let module = (request, address, 0)..=(request, address, u16::MAX);
+            seen.asked_alone = self.asked_alone.range(module).map(|read| read.2).collect();
+        }
         let modules = modules(self.pairs, &self.sub_addressed_ids, &mut header, &mut notes);
         if modules.is_empty() {
             notes.push("no module is listed".to_owned());
@@ -513,12 +559,23 @@ fn modules(
         }
         let protocol = if seen.uds {
             Protocol::Uds
-        } else if seen.unsupported {
+        } else if seen.unconfirming.unsupported {
+            let rejected = if seen.unconfirming.rejected {
+                " and \"general reject\""
+            } else {
+                ""
+            };
             header.push(format!(
                 "module {label}: kwp2000 is unconfirmed, it answered only \"service not \
-                 supported\" to UDS reads."
+                 supported\"{rejected} to UDS reads."
             ));
             Protocol::Kwp2000
+        } else if seen.unconfirming.rejected {
+            header.push(format!(
+                "module {label}: uds is unconfirmed, it answered only \"general reject\" to UDS \
+                 reads."
+            ));
+            Protocol::Uds
         } else {
             let only = if seen.obd {
                 "it answered only OBD-II"
@@ -548,7 +605,9 @@ fn modules(
 }
 
 // The DIDs the draft doesn't list: read only in the extended session, asked for only in reads of
-// several (whose replies may have left some out), or answered with a malformed value or no data.
+// several (whose replies may have left some out), answered with a malformed value or no data, or
+// asked for in a read of several and then alone to no value. A DID only ever asked for alone and
+// refused, busy or unanswered gets no note: a scan asks for many a module doesn't have.
 fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
     let mut note = |dids: Vec<u16>, why: &str| {
         if !dids.is_empty() {
@@ -561,6 +620,8 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
         }
     };
     let unlisted = |did: &u16| !seen.dids.contains_key(did);
+    // BAD_VIN already says what a read of the VIN alone gave.
+    let noted_as_bad_vin = |did: &u16| seen.bad_vin && *did == uds::did::VIN;
     note(
         seen.extended_dids
             .iter()
@@ -573,12 +634,7 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
         seen.grouped_dids
             .iter()
             .copied()
-            .filter(|did| {
-                unlisted(did)
-                    && !seen.extended_dids.contains(did)
-                    && !seen.malformed_dids.contains(did)
-                    && !seen.empty_dids.contains(did)
-            })
+            .filter(|did| unlisted(did) && !seen.asked_alone.contains(did))
             .collect(),
         "asked for only with other DIDs, which gives no lengths",
     );
@@ -601,6 +657,42 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
             })
             .collect(),
         "answered with no data",
+    );
+    let got_nothing_alone = |did: &u16| {
+        unlisted(did)
+            && seen.grouped_dids.contains(did)
+            && !seen.extended_dids.contains(did)
+            && !seen.malformed_dids.contains(did)
+            && !seen.empty_dids.contains(did)
+            && !noted_as_bad_vin(did)
+    };
+    note(
+        seen.refused_dids
+            .iter()
+            .copied()
+            .filter(got_nothing_alone)
+            .collect(),
+        "refused when asked for by itself",
+    );
+    note(
+        seen.busy_dids
+            .iter()
+            .copied()
+            .filter(|did| got_nothing_alone(did) && !seen.refused_dids.contains(did))
+            .collect(),
+        "busy when asked for by itself",
+    );
+    note(
+        seen.asked_alone
+            .iter()
+            .copied()
+            .filter(|did| {
+                got_nothing_alone(did)
+                    && !seen.refused_dids.contains(did)
+                    && !seen.busy_dids.contains(did)
+            })
+            .collect(),
+        "not answered when asked for by itself",
     );
 }
 

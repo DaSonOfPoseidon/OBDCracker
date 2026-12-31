@@ -206,6 +206,69 @@ fn the_protocol_follows_what_the_module_answered() {
     assert_eq!(only_module(&draft).protocol, Protocol::Uds);
 }
 
+// What module 710 is drafted as from these requests and replies, and the header's lines on it.
+fn protocol_of(exchanges: &[(&str, &str)]) -> (Protocol, String) {
+    let lines: Vec<String> = exchanges
+        .iter()
+        .flat_map(|&(request, reply)| [tx("710", request), rx("77A", reply)])
+        .collect();
+    let draft = drafted(&lines);
+    let about: Vec<&str> = draft
+        .header
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("module 710"))
+        .collect();
+    (only_module(&draft).protocol, about.join("\n"))
+}
+
+#[test]
+fn a_module_that_sent_only_general_rejects_is_unconfirmed() {
+    let did = ("22 F1 87", "7F 22 10");
+    let dtc = ("19 02 AF", "7F 19 10");
+    let pending = ("22 F1 87", "7F 22 78");
+    for exchanges in [&[did][..], &[dtc], &[did, dtc], &[pending, did]] {
+        let (protocol, header) = protocol_of(exchanges);
+        assert_eq!(protocol, Protocol::Uds, "{exchanges:?}");
+        assert_eq!(
+            header,
+            "module 710: uds is unconfirmed, it answered only \"general reject\" to UDS reads.",
+            "{exchanges:?}"
+        );
+    }
+    // Any other answer shows UDS, before or after.
+    for other in [("22 F1 89", "7F 22 31"), ("22 F1 89", "62 F1 89 41")] {
+        for exchanges in [[did, other], [other, did]] {
+            assert_eq!(
+                protocol_of(&exchanges),
+                (Protocol::Uds, String::new()),
+                "{exchanges:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn general_rejects_beside_service_not_supported_leave_kwp2000_unconfirmed() {
+    let rejected = ("22 F1 87", "7F 22 10");
+    let unsupported = ("19 02 AF", "7F 19 11");
+    for exchanges in [[rejected, unsupported], [unsupported, rejected]] {
+        let (protocol, header) = protocol_of(&exchanges);
+        assert_eq!(protocol, Protocol::Kwp2000, "{exchanges:?}");
+        assert_eq!(
+            header,
+            "module 710: kwp2000 is unconfirmed, it answered only \"service not supported\" and \
+             \"general reject\" to UDS reads.",
+            "{exchanges:?}"
+        );
+    }
+    let (_, header) = protocol_of(&[unsupported]);
+    assert_eq!(
+        header,
+        "module 710: kwp2000 is unconfirmed, it answered only \"service not supported\" to UDS reads."
+    );
+}
+
 #[test]
 fn a_module_that_answered_only_obd_is_a_note() {
     let draft = drafted(&[
@@ -481,7 +544,9 @@ fn a_vin_reply_that_holds_no_vin_gives_no_rule() {
         let draft = drafted(&read("710", "77A", 0xF190, data));
         assert_eq!(draft.profile.vin, None, "{data:?}");
         assert!(
-            draft.header.join("\n").contains("no [vin] table"),
+            draft.header.iter().any(|line| {
+                line == "VIN: no read of the VIN by itself gave one, so there is no [vin] table."
+            }),
             "{:?}",
             draft.header
         );
@@ -603,6 +668,239 @@ fn a_did_answered_with_no_data_gets_one_note() {
     assert_eq!(
         draft.notes,
         ["module 710: left out DIDs 0600, F187, answered with no data"]
+    );
+}
+
+// A refused read of one DID.
+fn refused_read(did: &str) -> [String; 2] {
+    [tx("710", &format!("22 {did}")), rx("77A", "7F 22 31")]
+}
+
+// An answered read of F187 and 0600 together.
+fn grouped_read() -> [String; 2] {
+    [
+        tx("710", "22 F1 87 06 00"),
+        rx("77A", "62 F1 87 41 06 00 41"),
+    ]
+}
+
+const GROUPED_ONLY: &str = "asked for only with other DIDs, which gives no lengths";
+
+#[test]
+fn a_did_refused_alone_isnt_noted_as_asked_for_only_with_others() {
+    let notes_of = |lines: &[[String; 2]]| drafted(&lines.concat()).notes;
+    let expected = [
+        format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+        "module 710: left out DID 0600, refused when asked for by itself".to_owned(),
+    ];
+    let (grouped, refused) = (grouped_read(), refused_read("06 00"));
+    assert_eq!(notes_of(&[grouped.clone(), refused.clone()]), expected);
+    assert_eq!(notes_of(&[refused.clone(), grouped.clone()]), expected);
+    let pending = [tx("710", "22 06 00"), rx("77A", "7F 22 78")];
+    let late = [pending[0].clone(), pending[1].clone(), refused[1].clone()];
+    assert_eq!(
+        drafted(&[grouped.to_vec(), late.to_vec()].concat()).notes,
+        expected
+    );
+}
+
+#[test]
+fn a_refused_did_is_noted_only_when_also_asked_for_with_others() {
+    let listed_one = read("710", "77A", 0x0601, b"A");
+    let alone = drafted(&[listed_one.clone(), refused_read("06 00")].concat());
+    assert_eq!(alone.notes, [] as [&str; 0]);
+
+    // A refused read of several refuses none of them in particular.
+    let refused_group = [tx("710", "22 F1 87 06 00"), rx("77A", "7F 22 31")];
+    let lines = [listed_one.clone(), refused_group.clone()].concat();
+    assert_eq!(drafted(&lines).notes, [] as [&str; 0]);
+    let lines = [listed_one, refused_group, refused_read("06 00")].concat();
+    assert_eq!(drafted(&lines).notes, [] as [&str; 0]);
+}
+
+#[test]
+fn a_did_also_refused_alone_gets_one_note() {
+    let grouped = [
+        tx("710", "22 F1 87 06 00"),
+        rx("77A", "62 F1 87 41 06 00 41"),
+    ];
+    let refused = [refused_read("F1 87"), refused_read("06 00")].concat();
+
+    // Read, before or after the refusal, it is listed.
+    let good = read("710", "77A", 0x0600, b"A");
+    for lines in [
+        [refused.clone(), good.to_vec()].concat(),
+        [good.to_vec(), refused.clone()].concat(),
+    ] {
+        let draft = drafted(&[grouped.to_vec(), lines].concat());
+        assert_eq!(listed(&draft), [0x0600]);
+        assert_eq!(
+            draft.notes,
+            ["module 710: left out DID F187, refused when asked for by itself"]
+        );
+    }
+
+    let cases = [
+        (empty_read(0xF187).to_vec(), "answered with no data"),
+        (
+            read("710", "77A", 0xF187, &[0x01, 0xFF]).to_vec(),
+            "answered with something other than the text ISO 14229-1 says it holds",
+        ),
+        (
+            [
+                [tx("710", "10 03"), rx("77A", "50 03")],
+                read("710", "77A", 0xF187, b"A"),
+            ]
+            .concat(),
+            "read only in the extended session",
+        ),
+    ];
+    for (also, why) in cases {
+        let lines = [grouped.to_vec(), refused_read("F1 87").to_vec(), also].concat();
+        let mut notes = drafted(&lines).notes;
+        notes.sort();
+        let mut expected = [
+            format!("module 710: left out DID F187, {why}"),
+            format!("module 710: left out DID 0600, {GROUPED_ONLY}"),
+        ];
+        expected.sort();
+        assert_eq!(notes, expected);
+    }
+}
+
+// "Busy, repeat request" refuses nothing about the DID.
+#[test]
+fn a_did_answered_busy_alone_is_noted_as_busy() {
+    let busy = [tx("710", "22 06 00"), rx("77A", "7F 22 21")];
+    let notes_of = |lines: &[[String; 2]]| drafted(&lines.concat()).notes;
+    let expected = [
+        format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+        "module 710: left out DID 0600, busy when asked for by itself".to_owned(),
+    ];
+    assert_eq!(notes_of(&[grouped_read(), busy.clone()]), expected);
+    assert_eq!(notes_of(&[busy.clone(), grouped_read()]), expected);
+
+    // A refusal or a value, before or after, says more.
+    let refused = [
+        format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+        "module 710: left out DID 0600, refused when asked for by itself".to_owned(),
+    ];
+    for lines in [
+        [grouped_read(), busy.clone(), refused_read("06 00")],
+        [grouped_read(), refused_read("06 00"), busy.clone()],
+    ] {
+        assert_eq!(notes_of(&lines), refused);
+    }
+    let empty = empty_read(0x0600);
+    assert_eq!(
+        notes_of(&[grouped_read(), busy.clone(), empty]),
+        [
+            format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+            "module 710: left out DID 0600, answered with no data".to_owned(),
+        ]
+    );
+    let good = read("710", "77A", 0x0600, b"A");
+    assert_eq!(
+        notes_of(&[grouped_read(), busy.clone(), good]),
+        [format!("module 710: left out DID F187, {GROUPED_ONLY}")]
+    );
+    // Never asked for with others, it gets no note.
+    let listed_one = read("710", "77A", 0x0601, b"A");
+    assert_eq!(notes_of(&[listed_one, busy]), [] as [&str; 0]);
+}
+
+#[test]
+fn a_did_never_answered_alone_is_noted_so() {
+    let silent = [tx("710", "22 06 00"), tx("710", "3E 00")];
+    let pending = [tx("710", "22 06 00"), rx("77A", "7F 22 78")];
+    let another_did = [tx("710", "22 06 00"), rx("77A", "62 F1 89 41")];
+    let notes_of = |lines: &[[String; 2]]| drafted(&lines.concat()).notes;
+    let expected = |why: &str| {
+        [
+            format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+            format!("module 710: left out DID 0600, {why}"),
+        ]
+    };
+    let unanswered = "not answered when asked for by itself";
+    for alone in [&silent, &pending, &another_did] {
+        for lines in [
+            [grouped_read(), alone.clone()],
+            [alone.clone(), grouped_read()],
+        ] {
+            assert_eq!(notes_of(&lines), expected(unanswered), "{lines:?}");
+        }
+    }
+
+    // Any answer to another try says more.
+    let refused = [grouped_read(), silent.clone(), refused_read("06 00")];
+    assert_eq!(
+        notes_of(&refused),
+        expected("refused when asked for by itself")
+    );
+    let empty = [grouped_read(), empty_read(0x0600), silent.clone()];
+    assert_eq!(notes_of(&empty), expected("answered with no data"));
+    // Never asked for with others, it gets no note.
+    let listed_one = read("710", "77A", 0x0601, b"A");
+    assert_eq!(notes_of(&[listed_one, silent]), [] as [&str; 0]);
+}
+
+#[test]
+fn each_modules_refusals_are_its_own() {
+    let other = |request: &str, reply: &str| [tx("714", request), rx("77E", reply)];
+    let lines = [
+        grouped_read(),
+        refused_read("06 00"),
+        other("22 F1 87 06 00", "62 F1 87 41 06 00 41"),
+        other("22 F1 87", "7F 22 31"),
+    ]
+    .concat();
+    assert_eq!(
+        drafted(&lines).notes,
+        [
+            format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+            "module 710: left out DID 0600, refused when asked for by itself".to_owned(),
+            format!("module 714: left out DID 0600, {GROUPED_ONLY}"),
+            "module 714: left out DID F187, refused when asked for by itself".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_vin_read_alone_isnt_noted_as_asked_for_only_with_others() {
+    let grouped = [
+        tx("710", "22 F1 87 F1 90"),
+        rx("77A", "62 F1 87 41 F1 90 41"),
+    ];
+    let single = |reply: &str| [tx("710", "22 F1 90"), rx("77A", reply)];
+    let expected = [
+        "a VIN reply that holds no valid VIN was ignored".to_owned(),
+        format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+    ];
+    // Empty, then not a VIN.
+    for alone in [single("62 F1 90"), single("62 F1 90 FF")] {
+        for lines in [[grouped.clone(), alone.clone()], [alone, grouped.clone()]] {
+            assert_eq!(drafted(&lines.concat()).notes, expected, "{lines:?}");
+        }
+    }
+    // Refused too, it still gets the VIN's note alone.
+    let refused = single("7F 22 31");
+    let lines = [grouped.clone(), single("62 F1 90"), refused.clone()].concat();
+    assert_eq!(drafted(&lines).notes, expected);
+    // Only refused, it is noted as that.
+    assert_eq!(
+        drafted(&[grouped.clone(), refused].concat()).notes,
+        [
+            format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+            "module 710: left out DID F190, refused when asked for by itself".to_owned(),
+        ]
+    );
+    // A filler VIN is a good read, of the length it has.
+    let filler = read("710", "77A", 0xF190, &[b'-'; 17]);
+    let draft = drafted(&[grouped, filler].concat());
+    assert_eq!(listed(&draft), [0xF190]);
+    assert_eq!(
+        draft.notes,
+        [format!("module 710: left out DID F187, {GROUPED_ONLY}")]
     );
 }
 

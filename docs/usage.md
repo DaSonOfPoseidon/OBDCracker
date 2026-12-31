@@ -430,7 +430,7 @@ Each address gets one part-number read (`22 F1 87`) through a policy narrowed to
 addresses, and only a reply from that address counts. The addresses the policy always refuses are never asked
 ([why](safety.md#addressing)). Whatever answers, a refusal included, is printed as `758/2A found at 750/2A` and then
 scanned, as with [`--discover`](#--discover); one the profile doesn't list is named `module-750/2A`. `profile draft`
-turns the run's audit log into modules with an `extended_address`: `uds`, or `kwp2000` for one that only ever answered "service not supported"
+turns the run's audit log into modules with an `extended_address`, each with the protocol its UDS reads showed
 ([rules](profiles.md#drafting-a-profile)).
 
 Through an ELM327 a silent address takes about 1.2 s, so a range of 0x08 to 0xFF (232 addresses) takes about 5
@@ -800,8 +800,9 @@ With no `--profile`, `scan` asks only the engine and transmission. To find the o
 
 Reads an [audit log](safety.md#audit-log) and prints a [vehicle profile](profiles.md#file-format) drafted from it on
 stdout: the modules that answered, the DIDs they gave and their lengths, the bitrate and the VIN's manufacturer code. It
-holds no other value the car gave. What was left out, and why, is on stderr. [The rules](profiles.md#drafting-a-profile)
-say what a draft takes from a log; read it through before using it.
+holds no other value the car gave. Notes on what was left out, and why, are on stderr, though a DID that was only ever
+refused, busy or unanswered has none. A comment in the draft marks a protocol the log couldn't confirm. [The
+rules](profiles.md#drafting-a-profile) say what a draft takes from a log; read it through before using it.
 
 - `--name <NAME>`: the profile's name (default `draft`).
 - `--bus-bitrate <BIT/S>`: the bus's bitrate, 250000 or 500000. Only a log of an ELM327/STN session says it, so give it

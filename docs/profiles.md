@@ -274,20 +274,25 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   request ID has two reply IDs. A pairing without an address is left out if any request or reply with one used its
   request or reply ID, so it isn't taken for a module behind it. Requests to an address the policy refuses
   ([0x01 to 0x07 and 0x10 to 0x1F](safety.md#addressing)) are skipped, with a note.
-- **Protocol:** `uds` when a `22` or `19` got a positive reply or a refusal other than `11` (service not supported).
-  `kwp2000` when `11` is all they got, which a comment marks unconfirmed.
-- **DIDs** are those read one at a time and answered. A read of several DIDs shows the module speaks UDS but gives no
-  lengths, so its DIDs aren't listed: a scan with a profile that gives lengths reads in this way, so draft from a
-  session without one. `length` is set only if every sample had it; remove it where the value's length can vary, since
-  a wrong one makes a correct reply read as malformed. A DID is `text` if ISO 14229-1 makes it text or every sample is
-  printable, else `hex`. A reply with no data (`62 F1 87` alone) is no sample, and nor is one that isn't text to a
-  DID ISO 14229-1 makes text; a DID with only such replies is left out with a note.
+- **Protocol:** `uds` when a `22` or `19` got a positive reply or a refusal other than `10` (general reject) and `11`
+  (service not supported). Failing that, `kwp2000` when any got `11`, and `uds` when `10` is all they got; a comment
+  marks both unconfirmed.
+- **DIDs** are those read one at a time and answered. A positive reply to a read of several DIDs shows the module speaks
+  UDS but gives no lengths. A profile that gives lengths makes a scan read in this way, so draft from a session without
+  one. A DID asked for only in such reads isn't listed, and a note names it if one of them got a positive reply. If it
+  was also asked for alone, the note says what that gave instead, such as a refusal, busy (`21`) or no answer. A DID
+  that was in no such positive reply gets no note for those three. `length` is set only if every sample had it; remove
+  it where the value's length can vary, since a wrong one makes a correct reply read as malformed. A DID is `text` if
+  ISO 14229-1 makes it text or every sample is printable, else `hex`. A reply with no data (`62 F1 87` alone) is no
+  sample, and nor is one that isn't text to a DID ISO 14229-1 makes text; a DID with only such replies is left out with
+  a note.
 - **Extended session:** a DID read only while its module may have been in it (after `10 03`, until `50 01` or
   10 s in which it heard and sent nothing) is left out with a note, and no draft says `session = "extended"`. Add it
   by hand once it is known. A broadcast (7DF) counts for no module with an extended address, which doesn't hear it.
 - **VIN:** `[vin]` gets the manufacturer code alone, with no years or descriptor pattern, and a comment shows the rest
-  masked. A log with two different VINs is refused. A VIN read in a request for several DIDs isn't seen.
-  A malformed VIN is ignored with a note; 17 of one filler byte, which means no VIN is stored, lists the DID.
+  masked. A log with two different VINs is refused. A VIN read in a request for several DIDs isn't seen. An empty or
+  malformed VIN reply is ignored with a note, and F190 then gets no note about how it was asked for; 17 of one filler
+  byte, which means no VIN is stored, lists the DID.
 - **No values:** no serial number, coding or other data from the car is in the draft. Names come from ISO 14229-1, else
   `DID XXXX`.
 - **Not drafted:** discovery ranges, the gateway list, VAG addresses, DTC names and extended data layouts.
