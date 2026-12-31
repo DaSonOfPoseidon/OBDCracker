@@ -6,7 +6,7 @@ use std::time::Duration;
 use obdcracker_core::response::{Error as ReplyError, NegativeResponse, Nrc};
 use obdcracker_safety::{Approved, ModuleIds, Policy, Rejection};
 use obdcracker_transport::discover::{Found, discover, discover_patiently};
-use obdcracker_transport::fingerprint::{DidValue, FingerprintError, ReadError};
+use obdcracker_transport::fingerprint::{DidValue, FingerprintError, ReadError, id_label};
 use obdcracker_transport::{Error, Response, Timing, Transport, hex};
 
 type Answer = Box<dyn FnMut(u32, &[u8]) -> Vec<Response>>;
@@ -41,8 +41,8 @@ impl Transport for Car {
             return Err(Error::Adapter("unplugged".to_owned()));
         }
         let id = request.target().can_id();
-        self.sent
-            .push(format!("{id:03X} {}", hex(request.payload())));
+        let to = id_label(id, request.target().extended_address());
+        self.sent.push(format!("{to} {}", hex(request.payload())));
         self.replies.extend((self.answer)(id, request.payload()));
         Ok(())
     }
@@ -118,12 +118,14 @@ fn reads_the_part_number_of_each_candidate_and_lists_those_that_answer() {
             Found {
                 request_id: 0x710,
                 response_id: 0x77A,
+                address: None,
                 part_number: Ok(DidValue::Text("4G0907468AD".into())),
             },
             // A refusal still means a module is there.
             Found {
                 request_id: 0x712,
                 response_id: 0x77C,
+                address: None,
                 part_number: Err(ReadError::Reply(ReplyError::Negative(NegativeResponse {
                     sid: 0x22,
                     nrc: Nrc::RequestOutOfRange,
@@ -251,18 +253,112 @@ fn a_patient_pass_waits_longer_and_always_ends_patience() {
     assert_eq!(car.sent, ["patient Some(5s)", "patient None"]);
 }
 
-// A `Found` has no address, so a sub-addressed module could only be listed as a plain one.
+fn behind_750(addresses: &[u8]) -> Vec<ModuleIds> {
+    addresses
+        .iter()
+        .map(|&address| ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: Some(address),
+        })
+        .collect()
+}
+
+// A reply on 758 whose frames started with `address`.
+fn from_address(address: u8, payload: &[u8]) -> Response {
+    reply(0x758, payload).with_address(Some(address))
+}
+
+fn part(address: u8) -> Response {
+    from_address(address, b"\x62\xF1\x87PART")
+}
+
+fn found_behind_750(address: u8, part_number: Result<DidValue, ReadError>) -> Found {
+    Found {
+        request_id: 0x750,
+        response_id: 0x758,
+        address: Some(address),
+        part_number,
+    }
+}
+
+// The address isn't passed to `Car`'s answers, so they are given in the order asked.
+fn in_turn(mut answers: Vec<Vec<Response>>) -> Car {
+    answers.reverse();
+    Car::new(move |_, _| answers.pop().unwrap_or_default())
+}
+
 #[test]
-fn a_sub_addressed_candidate_is_refused_with_nothing_sent() {
-    let candidates = [ModuleIds {
-        request: 0x7E0,
-        reply: 0x7E8,
-        address: Some(0x2A),
-    }];
-    let narrowed = Policy::read_only().narrowed_to(&candidates).unwrap();
-    // The bare policy would approve a plain read of 0x7E0.
-    for policy in [Policy::read_only(), narrowed] {
-        let mut car = Car::new(car);
+fn each_address_is_asked_and_found_with_it() {
+    let candidates = behind_750(&[0x0F, 0x2A, 0x40, 0x5F, 0x6D]);
+    let policy = Policy::read_only().narrowed_to(&candidates).unwrap();
+    let mut car = in_turn(vec![
+        vec![part(0x0F)],
+        vec![from_address(0x2A, &[0x7F, 0x22, 0x78]), part(0x2A)],
+        Vec::new(),
+        // A KWP2000 module refuses `22`, which still says it is there.
+        vec![from_address(0x5F, &[0x7F, 0x22, 0x11])],
+        Vec::new(),
+    ]);
+    let found = discover(&mut car, &policy, &candidates, TIMING).unwrap();
+    assert_eq!(
+        car.sent,
+        [
+            "750/0F 22 F1 87",
+            "750/2A 22 F1 87",
+            "750/40 22 F1 87",
+            "750/5F 22 F1 87",
+            "750/6D 22 F1 87"
+        ]
+    );
+    let text = || Ok(DidValue::Text("PART".into()));
+    assert_eq!(
+        found,
+        [
+            found_behind_750(0x0F, text()),
+            found_behind_750(0x2A, text()),
+            found_behind_750(
+                0x5F,
+                Err(ReadError::Reply(ReplyError::Negative(NegativeResponse {
+                    sid: 0x22,
+                    nrc: Nrc::ServiceNotSupported,
+                })))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_reply_from_another_address_isnt_the_candidates() {
+    let candidates = behind_750(&[0x0F, 0x2A]);
+    let policy = Policy::read_only().narrowed_to(&candidates).unwrap();
+    // 0F answers late, while 2A is being asked; then a plain frame on the reply ID.
+    let mut car = in_turn(vec![
+        Vec::new(),
+        vec![part(0x0F), reply(0x758, b"\x62\xF1\x87PART")],
+    ]);
+    assert_eq!(
+        discover(&mut car, &policy, &candidates, TIMING).unwrap(),
+        []
+    );
+    assert_eq!(car.sent.len(), 2);
+}
+
+#[test]
+fn a_sub_addressed_candidate_needs_a_policy_that_lists_it() {
+    let candidates = behind_750(&[0x0F, 0x2A]);
+    let another = Policy::read_only()
+        .narrowed_to(&behind_750(&[0x0F]))
+        .unwrap();
+    let plain = Policy::read_only()
+        .narrowed_to(&[ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: None,
+        }])
+        .unwrap();
+    for policy in [Policy::read_only(), another, plain] {
+        let mut car = Car::new(|_, _| Vec::new());
         assert_eq!(
             discover(&mut car, &policy, &candidates, TIMING),
             Err(FingerprintError::Rejected(Rejection::WrongTarget))

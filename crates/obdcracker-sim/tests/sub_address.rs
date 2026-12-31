@@ -6,6 +6,7 @@ use obdcracker_profile::Profile;
 use obdcracker_safety::{Approved, Policy, Target};
 use obdcracker_sim::SimBus;
 use obdcracker_transport::Timing;
+use obdcracker_transport::discover::discover;
 use obdcracker_transport::dtc::read_dtc_detail;
 use obdcracker_transport::fingerprint::{DidValue, ReadError, UdsModule, fingerprint};
 use obdcracker_transport::live::{DidPoll, Poller};
@@ -453,4 +454,51 @@ fn a_poll_tells_modules_apart_by_address_as_well_as_id() {
         let polls = vec![poll_of(radar(), dids), poll_of(other, dids)];
         assert!(Poller::new(&policy, &[], polls).is_err());
     }
+}
+
+// What discovery behind 750 asks: a profile with no module, only the table.
+const LOOK_BEHIND_750: &str = r#"
+name = "unknown car"
+bitrate = 500000
+
+[discovery_extended]
+request_id = 0x750
+reply_id = 0x758
+first_address = 0x00
+last_address = 0xFF
+"#;
+
+#[test]
+fn discovery_finds_the_modules_behind_one_id_and_asks_no_refused_address() {
+    let (mut bus, _) = full_car();
+    let looking = Profile::from_toml(LOOK_BEHIND_750).unwrap();
+    let candidates = looking.candidates_extended();
+    let policy = looking
+        .narrow_with(Policy::read_only(), &candidates)
+        .unwrap();
+    let found = discover(&mut bus, &policy, &candidates, Timing::default()).unwrap();
+    assert_eq!(
+        found
+            .iter()
+            .map(|module| (module.request_id, module.address, &module.part_number))
+            .collect::<Vec<_>>(),
+        [
+            (0x750, Some(RADAR), &Ok(DidValue::Text("RADAR PART".into()))),
+            (0x750, Some(CAMERA), &Ok(DidValue::Text("CAM".into()))),
+        ]
+    );
+    let addresses: Vec<u8> = bus
+        .sent()
+        .iter()
+        .map(|request| {
+            assert_eq!(request.payload(), [0x22, 0xF1, 0x87]);
+            assert_eq!(request.target().can_id(), 0x750);
+            // Never a plain frame, which every module on the ID would read.
+            request.target().extended_address().unwrap()
+        })
+        .collect();
+    let allowed: Vec<u8> = (0..=0xFF)
+        .filter(|address| !(0x01..=0x07).contains(address) && !(0x10..=0x1F).contains(address))
+        .collect();
+    assert_eq!(addresses, allowed);
 }

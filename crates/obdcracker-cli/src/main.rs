@@ -22,7 +22,7 @@ use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEn
 use obdcracker_core::obd;
 use obdcracker_core::response::{self, Error as ReplyError, Nrc};
 use obdcracker_core::uds::{self, DiagnosticSession, UdsDtc};
-use obdcracker_profile::{Decode, DidSession, FieldValue, Profile, ProfileError, Protocol};
+use obdcracker_profile::{Decode, DidSession, FieldValue, Module, Profile, ProfileError, Protocol};
 use obdcracker_safety::{ModuleIds, Policy, SupplyVoltage, VoltageCheck, VoltageThresholds};
 use obdcracker_sim::SimBus;
 use obdcracker_transport::discover::{self, DiscoverOptions};
@@ -158,10 +158,10 @@ struct Cli {
           conflicts_with_all = ["serial", "tcp", "dry_run", "gsusb", "socketcan"])]
     sim_voltage_drop: Option<(usize, u32)>,
 
-    /// Go on with a long command (a sweep of over 256 DIDs, `scan --discover --wide`, a `live` run
-    /// with no --duration or over 5 minutes) although the adapter reports a battery voltage below
-    /// 11.8 V, and don't stop it if the voltage drops further. The voltage is still read, logged
-    /// and warned about
+    /// Go on with a long command (a sweep of over 256 DIDs, `scan --discover --wide`, `scan
+    /// --discover-extended`, a `live` run with no --duration or over 5 minutes) although the
+    /// adapter reports a battery voltage below 11.8 V, and don't stop it if the voltage drops
+    /// further. The voltage is still read, logged and warned about
     #[arg(long)]
     force_low_voltage: bool,
 
@@ -240,6 +240,9 @@ enum Command {
     /// 09 PIDs 00 and 0A and mode 03 DTCs from each emissions ECU, then each profile module's
     /// identification and profile DIDs and its DTCs that are failed, pending, confirmed or failed
     /// since the last clear (UDS 0x22 and 0x19)
+    #[command(group(ArgGroup::new("patient_passes")
+        .args(["discover", "discover_extended"])
+        .multiple(true)))]
     Scan {
         /// First look for modules the profile doesn't list: read the part number (UDS 0x22 F187)
         /// from each request ID in the profile's discovery range (on the A7, 0x700 to 0x769), but
@@ -256,18 +259,26 @@ enum Command {
         /// These are the first range's reply IDs, so a module that stayed silent there may own one
         #[arg(long, requires = "discover")]
         wide: bool,
-        /// With --discover, then ask these request IDs again, waiting up to 5 s each (about 1 s on
-        /// a plain ELM327), unless they answered the first pass: for modules that answer slowly,
-        /// such as those the A7 gateway's tables list at 71D and 755. Three hex digits each,
-        /// comma-separated, all of them IDs that --discover asks
-        #[arg(long, requires = "discover", value_delimiter = ',', value_parser = parse_request_id)]
-        patient_ids: Vec<u32>,
+        /// With --discover or --discover-extended, then ask these again, waiting up to 5 s each
+        /// (about 1 s on a plain ELM327), unless they answered the first pass: for modules that
+        /// answer slowly, such as those the A7 gateway's tables list at 71D and 755. A request ID
+        /// of --discover is three hex digits, and an address of --discover-extended is the ID
+        /// and the address, such as 750/2A. Comma-separated
+        #[arg(long, requires = "patient_passes", value_delimiter = ',',
+              value_parser = parse_patient_id)]
+        patient_ids: Vec<PatientId>,
         /// Also look on 29-bit CAN IDs: read the part number (UDS 0x22 F187) from each request ID
         /// in the profile's 29-bit discovery range (on the A7, VAG's 0x17FC0000 to 0x17FC00FF,
         /// answered on 0x17FE00xx), then scan those that answer too. The adapter switches to
         /// 29-bit CAN for them and back
         #[arg(long)]
         discover_29bit: bool,
+        /// Also look behind a CAN ID that several modules share, as Toyota's 0x750: read the part
+        /// number (UDS 0x22 F187) from each extended address in the profile's
+        /// `[discovery_extended]` table, then scan those that answer too. A silent address takes
+        /// about 1.2 s
+        #[arg(long)]
+        discover_extended: bool,
         /// After the scan, look for VW TP2.0 modules: send a channel setup to each address in the
         /// profile's TP2.0 list (on the A7, the modules silent on ISO-TP and others the gateway
         /// lists), show the channel each one gives, and close it again (A8). Then read each
@@ -1069,6 +1080,7 @@ fn run<T: Transport>(cli: &Cli, transport: T, link: &str, timing: Timing, elm: b
         ref patient_ids,
         extended,
         discover_29bit,
+        discover_extended,
         discover_tp20,
         dtc_detail,
     } = cli.command
@@ -1077,6 +1089,7 @@ fn run<T: Transport>(cli: &Cli, transport: T, link: &str, timing: Timing, elm: b
             discover,
             wide,
             discover_29bit,
+            discover_extended,
             discover_tp20,
         };
         return run_scan(
@@ -1156,6 +1169,10 @@ fn long_command(cli: &Cli) -> Option<String> {
             wide: true,
             ..
         } => Some("scan --discover --wide".to_owned()),
+        Command::Scan {
+            discover_extended: true,
+            ..
+        } => Some("scan --discover-extended".to_owned()),
         Command::Live { duration, .. } if duration.is_none_or(|duration| duration > LONG_LIVE) => {
             Some("a live run with no --duration or over 5 minutes".to_owned())
         }
@@ -1501,15 +1518,34 @@ fn parse_bitrate(text: &str) -> Result<u32, String> {
     }
 }
 
-// Exactly three hex digits. `from_str_radix` alone would also take `+1D`.
-fn parse_request_id(text: &str) -> Result<u32, String> {
-    if text.len() == 3 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        u32::from_str_radix(text, 16).map_err(|e| e.to_string())
-    } else {
-        Err(format!(
-            "{text:?} isn't a request ID: give three hex digits, such as 71D"
-        ))
+// A request ID of `--patient-ids`, with the extended address behind it if one was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PatientId {
+    request: u32,
+    address: Option<u8>,
+}
+
+// Exactly three hex digits, then nothing or `/` and two. `from_str_radix` alone would also take
+// `+1D`.
+fn parse_patient_id(text: &str) -> Result<PatientId, String> {
+    let (id, address) = match text.split_once('/') {
+        Some((id, address)) => (id, Some(address)),
+        None => (text, None),
+    };
+    let digits = |text: &str, length| text.len() == length && is_hex(text);
+    if !digits(id, 3) || address.is_some_and(|address| !digits(address, 2)) {
+        return Err(format!(
+            "{text:?} isn't a request ID: give three hex digits, such as 71D, or with the \
+             extended address of a module behind it, such as 750/2A"
+        ));
     }
+    Ok(PatientId {
+        request: u32::from_str_radix(id, 16).map_err(|e| e.to_string())?,
+        address: address
+            .map(|address| u8::from_str_radix(address, 16))
+            .transpose()
+            .map_err(|e| e.to_string())?,
+    })
 }
 
 // Six hex digits, and not 000000 (no code) or FFFFFF (every group).
@@ -2127,6 +2163,7 @@ struct Discovery {
     discover: bool,
     wide: bool,
     discover_29bit: bool,
+    discover_extended: bool,
     discover_tp20: bool,
 }
 
@@ -2142,7 +2179,7 @@ fn run_scan<T: Transport>(
     transport: &mut T,
     timing: Timing,
     passes: Discovery,
-    patient_ids: &[u32],
+    patient_ids: &[PatientId],
     reads: ScanReads,
 ) -> ExitCode {
     let (mut modules, mut policy) = match policy(cli) {
@@ -2164,7 +2201,7 @@ fn run_scan<T: Transport>(
         None
     };
     // Every argument is checked before the VIN check sends the first request.
-    let (discovery, discovery_29) = match discovery_setups(cli, passes, patient_ids) {
+    let (discovery, listed) = match discovery_setups(cli, passes, patient_ids) {
         Ok(setups) => setups,
         Err(code) => return code,
     };
@@ -2180,8 +2217,8 @@ fn run_scan<T: Transport>(
             Err(code) => return code,
         }
     }
-    if let Some(setup) = discovery_29 {
-        match discover_29_bit_modules(cli, transport, timing, &modules, setup) {
+    for setup in listed {
+        match discover_listed(cli, transport, timing, &modules, setup) {
             Ok((found, discovery_policy)) => {
                 modules.extend(found);
                 policy = discovery_policy;
@@ -2279,21 +2316,62 @@ fn note_out_of_step_detail(found: &Scan) {
 }
 
 // The set-up of each discovery pass asked for, which refuses what can't work before anything is
-// sent.
+// sent: the 11-bit range's, then those over a list of candidates, in the order they run.
 fn discovery_setups(
     cli: &Cli,
     passes: Discovery,
-    patient_ids: &[u32],
-) -> Result<(Option<DiscoverySetup>, Option<Discovery29Setup>), ExitCode> {
+    patient_ids: &[PatientId],
+) -> Result<(Option<DiscoverySetup>, Vec<ListedSetup>), ExitCode> {
+    check_patient_passes(cli, passes, patient_ids).map_err(|e| {
+        eprintln!("{e}");
+        ExitCode::from(2)
+    })?;
+    let (extended, plain): (Vec<PatientId>, Vec<PatientId>) =
+        patient_ids.iter().partition(|id| id.address.is_some());
     let discovery = passes
         .discover
-        .then(|| discovery_setup(cli, passes.wide, patient_ids))
+        .then(|| discovery_setup(cli, passes.wide, &plain))
         .transpose()?;
-    let discovery_29 = passes
-        .discover_29bit
-        .then(|| discovery_29_bit_setup(cli))
-        .transpose()?;
-    Ok((discovery, discovery_29))
+    let mut listed = Vec::new();
+    if passes.discover_29bit {
+        listed.push(discovery_29_bit_setup(cli)?);
+    }
+    if passes.discover_extended {
+        listed.push(discovery_extended_setup(cli, &extended)?);
+    }
+    Ok((discovery, listed))
+}
+
+// Each patient ID needs the pass that asks it, and a shared CAN ID needs an address too.
+fn check_patient_passes(
+    cli: &Cli,
+    passes: Discovery,
+    patient_ids: &[PatientId],
+) -> Result<(), String> {
+    let shared = profile_of(cli)
+        .and_then(|profile| profile.discovery_extended)
+        .map(|table| table.request_id);
+    for &PatientId { request, address } in patient_ids {
+        match address {
+            None if shared == Some(request) => {
+                return Err(format!(
+                    "--patient-ids: {request:03X} is shared by modules behind an extended \
+                     address: give its address too, as in {request:03X}/2A"
+                ));
+            }
+            None if !passes.discover => {
+                return Err(format!("--patient-ids: {request:03X} needs --discover"));
+            }
+            Some(_) if !passes.discover_extended => {
+                return Err(format!(
+                    "--patient-ids: {} needs --discover-extended",
+                    id_label(request, address)
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn print_scan_dry_run(cli: &Cli, reads: ScanReads) {
@@ -2840,7 +2918,11 @@ struct DiscoverySetup {
     policy: Policy,
 }
 
-fn discovery_setup(cli: &Cli, wide: bool, patient_ids: &[u32]) -> Result<DiscoverySetup, ExitCode> {
+fn discovery_setup(
+    cli: &Cli,
+    wide: bool,
+    patient_ids: &[PatientId],
+) -> Result<DiscoverySetup, ExitCode> {
     let usage = |e: String| {
         eprintln!("{e}");
         ExitCode::from(2)
@@ -2851,17 +2933,35 @@ fn discovery_setup(cli: &Cli, wide: bool, patient_ids: &[u32]) -> Result<Discove
         ));
     };
     let candidates = profile.candidates();
-    if candidates.is_empty() {
+    if profile.discovery.is_none() {
         return Err(usage(format!(
             "--discover needs a profile with a discovery range, and {name} has none"
         )));
     }
-    if wide && profile.wide_candidates(&[]).is_empty() {
+    if candidates.is_empty() {
+        return Err(usage(format!(
+            "--discover has nothing to ask: each ID in {name}'s discovery range, or its reply \
+             ID, is one that modules behind an extended address use, or is answered on a listed \
+             module's request ID"
+        )));
+    }
+    if wide
+        && profile
+            .discovery
+            .is_none_or(|range| range.wide_last_request_id.is_none())
+    {
         return Err(usage(format!(
             "--wide needs a profile with a wide discovery range, and {name} has none"
         )));
     }
-    let patient = patient_candidates(name, &candidates, patient_ids).map_err(usage)?;
+    if wide && profile.wide_candidates(&[]).is_empty() {
+        return Err(usage(format!(
+            "--wide has nothing to ask: every ID in {name}'s wide discovery range is an OBD-II \
+             one, one a listed module or [discovery_extended] uses, or one answered past 0x7FF"
+        )));
+    }
+    let patient =
+        patient_candidates(name, "discovery asks", &candidates, patient_ids).map_err(usage)?;
     let policy = profile
         .narrow_for_discovery(Policy::read_only())
         .map_err(|e| usage(format!("profile {name}: {e}")))?;
@@ -2891,6 +2991,7 @@ fn discover_modules<T: Transport>(
     let name = &name;
     let pass = |name, patient| Pass {
         name,
+        asked: "request IDs",
         patient,
         watch: voltage_watch(cli),
         json: cli.json,
@@ -2966,72 +3067,142 @@ fn discover_modules<T: Transport>(
     Ok((unlisted(&profile, &found), narrow(&known)?))
 }
 
-// What `--discover-29bit` needs, checked before anything is sent: a profile with a 29-bit range.
-struct Discovery29Setup {
+// What a pass over a listed set of candidates needs, checked before anything is sent.
+struct ListedSetup {
     name: String,
     profile: Arc<Profile>,
+    pass: &'static str,
+    // What the candidates are, in the pass's summary.
+    asked: &'static str,
     candidates: Vec<ModuleIds>,
+    patient: Vec<ModuleIds>,
+    // The policy for this pass alone.
+    policy: Policy,
 }
 
-fn discovery_29_bit_setup(cli: &Cli) -> Result<Discovery29Setup, ExitCode> {
+impl ListedSetup {
+    fn new(
+        chosen: &ChosenProfile,
+        pass: &'static str,
+        asked: &'static str,
+        candidates: Vec<ModuleIds>,
+    ) -> Result<Self, String> {
+        let ChosenProfile { name, profile } = chosen;
+        let policy = profile
+            .narrow_with(Policy::read_only(), &candidates)
+            .map_err(|e| format!("profile {name}: {e}"))?;
+        Ok(Self {
+            name: name.clone(),
+            profile: Arc::clone(profile),
+            pass,
+            asked,
+            candidates,
+            patient: Vec::new(),
+            policy,
+        })
+    }
+}
+
+fn discovery_29_bit_setup(cli: &Cli) -> Result<ListedSetup, ExitCode> {
     let usage = |e: String| {
         eprintln!("{e}");
         ExitCode::from(2)
     };
-    let Some(ChosenProfile { name, profile }) = profile_or_sim(cli) else {
+    let Some(chosen) = profile_or_sim(cli) else {
         return Err(usage(
             "--discover-29bit needs a profile with a 29-bit discovery range (--profile or --sim)"
                 .to_owned(),
         ));
     };
-    let candidates = profile.candidates_29bit();
+    let candidates = chosen.profile.candidates_29bit();
     if candidates.is_empty() {
         return Err(usage(format!(
-            "--discover-29bit needs a profile with a 29-bit discovery range, and {name} has none"
+            "--discover-29bit needs a profile with a 29-bit discovery range, and {} has none",
+            chosen.name
         )));
     }
-    Ok(Discovery29Setup {
-        name: name.clone(),
-        profile: Arc::clone(profile),
-        candidates,
-    })
+    ListedSetup::new(chosen, "29-bit discovery", "request IDs", candidates).map_err(usage)
 }
 
-fn discover_29_bit_modules<T: Transport>(
+fn discovery_extended_setup(cli: &Cli, patient_ids: &[PatientId]) -> Result<ListedSetup, ExitCode> {
+    let usage = |e: String| {
+        eprintln!("{e}");
+        ExitCode::from(2)
+    };
+    let Some(chosen) = profile_or_sim(cli) else {
+        return Err(usage(
+            "--discover-extended needs a profile with a [discovery_extended] table (--profile or \
+             --sim)"
+                .to_owned(),
+        ));
+    };
+    let candidates = chosen.profile.candidates_extended();
+    if candidates.is_empty() {
+        return Err(usage(format!(
+            "--discover-extended needs a profile with a [discovery_extended] table, and {} has \
+             none",
+            chosen.name
+        )));
+    }
+    let patient = patient_candidates(
+        &chosen.name,
+        "extended discovery asks",
+        &candidates,
+        patient_ids,
+    )
+    .map_err(usage)?;
+    let setup =
+        ListedSetup::new(chosen, "extended discovery", "addresses", candidates).map_err(usage)?;
+    Ok(ListedSetup { patient, ..setup })
+}
+
+// Asks a listed set of candidates, then patiently those of its patient ones that stayed silent.
+// Returns the modules found that the profile doesn't list, and the policy narrowed to the
+// profile's modules, those already known and those found.
+fn discover_listed<T: Transport>(
     cli: &Cli,
     transport: &mut T,
     timing: Timing,
     known: &[ScanModule],
-    setup: Discovery29Setup,
+    setup: ListedSetup,
 ) -> Result<(Vec<ScanModule>, Policy), ExitCode> {
-    let Discovery29Setup {
+    let ListedSetup {
         name,
         profile,
+        pass,
+        asked,
         candidates,
+        mut patient,
+        policy,
     } = setup;
-    let name = &name;
-    let pass = |name, patient| Pass {
+    let run = |name, patient| Pass {
         name,
+        asked,
         patient,
         watch: voltage_watch(cli),
         json: cli.json,
     };
-    let narrow = |extra: &[ModuleIds]| {
-        profile
-            .narrow_with(Policy::read_only(), extra)
-            .map_err(|e| {
-                eprintln!("profile {name}: {e}");
-                ExitCode::FAILURE
-            })
-    };
-    let found = discover_pass(
+    let mut found = discover_pass(
         transport,
-        &narrow(&candidates)?,
+        &policy,
         &candidates,
         timing,
         &profile,
-        &pass("29-bit discovery", None),
+        &run(pass, None),
     )?;
+    let answered: Vec<ModuleIds> = found.iter().map(module_ids).collect();
+    patient.retain(|candidate| !answered.contains(candidate));
+    if !patient.is_empty() {
+        let again = discover_pass(
+            transport,
+            &policy,
+            &patient,
+            timing,
+            &profile,
+            &run("extended patient recheck", Some(discover::PATIENT_WAIT)),
+        )?;
+        found.extend(again);
+    }
     let mut ids: Vec<ModuleIds> = known
         .iter()
         .map(|scanned| ModuleIds {
@@ -3041,24 +3212,40 @@ fn discover_29_bit_modules<T: Transport>(
         })
         .collect();
     ids.extend(found.iter().map(module_ids));
-    Ok((unlisted(&profile, &found), narrow(&ids)?))
+    let policy = profile
+        .narrow_with(Policy::read_only(), &ids)
+        .map_err(|e| {
+            eprintln!("profile {name}: {e}");
+            ExitCode::FAILURE
+        })?;
+    Ok((unlisted(&profile, &found), policy))
 }
 
-// The discovery candidate for each of `ids`, in order: each must be one, and listed once.
+// The candidate for each of `ids`, in order: each must be one of `pass`'s, and listed once.
 fn patient_candidates(
     name: &str,
+    pass: &str,
     candidates: &[ModuleIds],
-    ids: &[u32],
+    ids: &[PatientId],
 ) -> Result<Vec<ModuleIds>, String> {
     let mut patient = Vec::new();
-    for &id in ids {
-        let Some(&candidate) = candidates.iter().find(|c| c.request == id) else {
+    for &PatientId { request, address } in ids {
+        let label = id_label(request, address);
+        let Some(&candidate) = candidates
+            .iter()
+            .find(|c| c.request == request && c.address == address)
+        else {
+            let what = if address.is_some() {
+                "an address"
+            } else {
+                "a request ID"
+            };
             return Err(format!(
-                "--patient-ids: {id:03X} isn't a request ID that {name}'s discovery asks"
+                "--patient-ids: {label} isn't {what} that {name}'s {pass}"
             ));
         };
         if patient.contains(&candidate) {
-            return Err(format!("--patient-ids: {id:03X} is listed twice"));
+            return Err(format!("--patient-ids: {label} is listed twice"));
         }
         patient.push(candidate);
     }
@@ -3069,7 +3256,7 @@ fn module_ids(found: &discover::Found) -> ModuleIds {
     ModuleIds {
         request: found.request_id,
         reply: found.response_id,
-        address: None,
+        address: found.address,
     }
 }
 
@@ -3077,6 +3264,8 @@ fn module_ids(found: &discover::Found) -> ModuleIds {
 // reply, and says how long it really waited. A `watch` stops it when the voltage drops.
 struct Pass<'a> {
     name: &'a str,
+    // What it asks, in its summary: request IDs or addresses.
+    asked: &'a str,
     patient: Option<Duration>,
     watch: Option<VoltageWatch>,
     json: bool,
@@ -3117,9 +3306,7 @@ fn discover_pass<T: Transport>(
         _ => pass.name.to_owned(),
     };
     for module in &found {
-        let listed = profile.modules.iter().find(|listed| {
-            listed.request_id == module.request_id && listed.extended_address.is_none()
-        });
+        let listed = listed_module(profile, module);
         let known = listed.map_or_else(
             || " (not in profile)".to_owned(),
             |listed| format!(" (profile: {})", listed.name),
@@ -3130,9 +3317,9 @@ fn discover_pass<T: Transport>(
         };
         progress!(
             pass.json,
-            "{:03X} found at {:03X}{known}, F187 {part}",
-            module.response_id,
-            module.request_id
+            "{} found at {}{known}, F187 {part}",
+            id_label(module.response_id, module.address),
+            id_label(module.request_id, module.address)
         );
     }
     // A pass stopped for the battery asked only the first of its request IDs.
@@ -3141,34 +3328,39 @@ fn discover_pass<T: Transport>(
         .map_or(candidates.len(), |low| low.after);
     progress!(
         pass.json,
-        "{name}: {} of {asked} request IDs answered",
-        found.len()
+        "{name}: {} of {asked} {} answered",
+        found.len(),
+        pass.asked
     );
     if let Some(low) = discovered.low_voltage {
         eprintln!(
-            "stopped: {low}, and the other {} request IDs weren't asked. Charge the battery or \
+            "stopped: {low}, and the other {} {} weren't asked. Charge the battery or \
              run the engine before going on (--force-low-voltage skips this check)",
-            candidates.len() - asked
+            candidates.len() - asked,
+            pass.asked
         );
         return Err(ExitCode::FAILURE);
     }
     Ok(found)
 }
 
+// The profile's module at the ID, and address, a module was found at.
+fn listed_module<'a>(profile: &'a Profile, found: &discover::Found) -> Option<&'a Module> {
+    profile.modules.iter().find(|listed| {
+        listed.request_id == found.request_id && listed.extended_address == found.address
+    })
+}
+
 fn unlisted(profile: &Profile, found: &[discover::Found]) -> Vec<ScanModule> {
     found
         .iter()
-        .filter(|module| {
-            !profile.modules.iter().any(|listed| {
-                listed.request_id == module.request_id && listed.extended_address.is_none()
-            })
-        })
+        .filter(|module| listed_module(profile, module).is_none())
         .map(|module| ScanModule {
             module: UdsModule {
-                name: format!("module-{:03X}", module.request_id),
+                name: format!("module-{}", id_label(module.request_id, module.address)),
                 request_id: module.request_id,
                 response_id: module.response_id,
-                address: None,
+                address: module.address,
             },
             extra_dids: Vec::new(),
         })
@@ -3640,6 +3832,7 @@ mod tests {
             discover,
             wide: false,
             discover_29bit: false,
+            discover_extended: false,
             discover_tp20: true,
         };
         run_scan(

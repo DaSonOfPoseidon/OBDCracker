@@ -63,7 +63,7 @@ what the descriptor positions mean is Audi's, so a pattern would be a guess.
 | `vag_address` | The VAG diagnostic address (`01` engine, `19` gateway), on VAG cars only. Unique. |
 | `request_id`, `response_id` | The 11-bit CAN IDs requests go to and the module answers on. Both in 0x700..=0x7FF and not the OBD-II broadcast 0x7DF. A CAN ID may be shared only by modules that each have an `extended_address`, all different. |
 | `protocol` | `uds` (ISO 14229 on ISO-TP), `kwp2000` (ISO 14230 on ISO-TP) or `tp20` (VW TP2.0 transport with KWP2000). Nothing reads a `kwp2000` module yet; a `tp20` module can be read through `tp20::ChannelSession` (#142), but scan doesn't read the profile's `tp20` modules yet (#170). The simulator only simulates `uds` modules from a fixture. |
-| `extended_address` | The sub-address byte for ISO-TP extended addressing, if the module uses it. 0x01 to 0x07 and 0x10 to 0x1F are refused ([why](safety.md#addressing)). A policy narrowed to the profile reaches the module only with this byte. The raw CAN backends, the simulator and the [ELM327/STN driver](elm327.md#sub-addressed-modules) can send to it, and the [commands read it](usage.md#modules-behind-an-extended-address). Discovery doesn't look for such modules (#112). |
+| `extended_address` | The sub-address byte for ISO-TP extended addressing, if the module uses it. 0x01 to 0x07 and 0x10 to 0x1F are refused ([why](safety.md#addressing)). A policy narrowed to the profile reaches the module only with this byte. The raw CAN backends, the simulator and the [ELM327/STN driver](elm327.md#sub-addressed-modules) can send to it, and the [commands read it](usage.md#modules-behind-an-extended-address). [`scan --discover-extended`](usage.md#--discover-extended) looks behind a shared ID for those a profile doesn't list ([`[discovery_extended]`](#discovery-ranges)). |
 | `[[module.did]]` | The data identifiers the module can read beyond the standard ones. |
 | `[[module.dtc]]` | The manufacturer's names for some of the module's DTCs ([below](#dtc-names)). |
 
@@ -146,8 +146,9 @@ Toyotas):
   walked in order, and an ID that a candidate before it is answered on isn't asked. With an offset of 8, 0x700 to 0x7F7
   asks 0x700 to 0x707, 0x710 to 0x717 and so on, so start the range on a request ID. Any other ID in the range that is a
   listed module's reply ID is an error, unless that module has an `extended_address`.
-- An ID that a listed module with an `extended_address` uses, as request or reply, is left out of
-  `Profile::candidates` in both passes: no request without the address byte goes to it or is answered on it.
+- An ID that a listed module with an `extended_address` or `[discovery_extended]` uses, as request or reply, is left
+  out of `Profile::candidates` and `Profile::wide_candidates`: no request without the address byte goes to it or is
+  answered on it.
 - A candidate whose reply ID is a listed module's request ID is left out of `Profile::candidates`, by design: it is a
   module found past the range, then listed.
 - A candidate whose reply ID would be 0x7DF, the OBD-II broadcast, is left out too (0x7D7 with an offset of 8), without
@@ -155,8 +156,8 @@ Toyotas):
 - `wide_last_request_id` (optional) ends a second, wider pass. It starts right after `last_request_id`, with the same
   reply offset, and must lie within the first pass's reply IDs (the only IDs the first pass can show no module answers
   on), up to 0x7FF. It can't follow a range with some of its own reply IDs in it, as on Toyotas. The wide pass skips any
-  OBD-II ID (0x7DF..=0x7EF) and any ID a known module (listed, or found by the first pass) uses, except a candidate that
-  is exactly a known module's request and reply pair. A module that exists and stayed silent in the first pass may still
+  OBD-II ID (0x7DF..=0x7EF), the `[discovery_extended]` IDs and any ID a known module (listed, or found by the first
+  pass) uses, except a candidate that is exactly a known module's request and reply pair. A module that exists and stayed silent in the first pass may still
   own one of its IDs, so the wide pass can send on that module's reply ID. It is opt-in: a stray read there is a frame
   no module receives, since modules only send on their reply IDs.
 - Before the wide pass, `Profile::recheck_candidates` looks again, more patiently, at first-pass candidates that
@@ -166,6 +167,29 @@ Toyotas):
 `[discovery_29bit]` is the same with `first_request_id`, `last_request_id` and `reply_offset` as 29-bit IDs (on VAG
 cars, requests on 0x17FC00xx and replies on 0x17FE00xx: offset 0x20000). Every ID must be above 0x7FF, every candidate
 a 29-bit pair the safety policy accepts, and the range at most 256 IDs (one byte of address, as VAG's scheme has).
+
+`[discovery_extended]` says where to look behind a CAN ID that several modules share, told apart by their extended
+address, as Toyota's `0x750`:
+
+```toml
+[discovery_extended]
+request_id = 0x750
+reply_id = 0x758
+first_address = 0x08
+last_address = 0xFF
+```
+
+All four keys are required. `Profile::candidates_extended` is the pair with each address from `first_address` to
+`last_address`, in order, leaving out every address the safety policy refuses
+([0x01 to 0x07 and 0x10 to 0x1F](safety.md#addressing)), so a range may span them. Only `Profile::narrow_with` those
+candidates allows them: `narrow` and `narrow_for_discovery` don't. Validation refuses:
+
+- a `first_address` after `last_address`, or one over 0xFF;
+- a range with no address the policy allows;
+- a pair the policy refuses (`Policy::narrowed_to`), such as 29-bit IDs, 0x7DF or one ID both ways;
+- either ID used by a module without an `extended_address`;
+- a module with an `extended_address` that uses either ID the other way round (its `request_id` as this `reply_id`, or
+  its `response_id` as this `request_id`), or this `request_id` with another reply ID.
 
 `[discovery_tp20]` is `addresses`, the VAG addresses to try in order: at least one, none of them 0 (the tester's) or
 `0xF0` to `0xFF` (broadcasts), none twice.
@@ -229,7 +253,7 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   left out with a note.
 - **Extended session:** a DID read only while its module may have been in it (after `10 03`, until `50 01` or
   10 s in which it heard and sent nothing) is left out with a note, and no draft says `session = "extended"`. Add it
-  by hand once it is known.
+  by hand once it is known. A broadcast (7DF) counts for no module with an extended address, which doesn't hear it.
 - **VIN:** `[vin]` gets the manufacturer code alone, with no years or descriptor pattern, and a comment shows the rest
   masked. A log with two different VINs is refused. A VIN read in a request for several DIDs isn't seen.
   A malformed VIN is ignored with a note; 17 of one filler byte, which means no VIN is stored, lists the DID.
