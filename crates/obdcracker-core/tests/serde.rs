@@ -144,6 +144,8 @@ fn dtc_records_and_counts_round_trip() {
 fn units_round_trip_by_name() {
     assert_eq!(round_trip(&Unit::Celsius), r#""Celsius""#);
     assert_eq!(round_trip(&Unit::Count), r#""Count""#);
+    assert_eq!(round_trip(&Unit::Minutes), r#""Minutes""#);
+    assert_eq!(round_trip(&Unit::Ratio), r#""Ratio""#);
 }
 
 #[test]

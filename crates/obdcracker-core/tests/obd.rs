@@ -58,11 +58,16 @@ mod current_data {
 
     #[test]
     fn says_which_pids_it_decodes() {
-        for pid in [0x00, 0x04, 0x0B, 0x0C, 0x0D, 0x33, 0x63, 0xE0] {
+        for pid in [
+            0x00, 0x04, 0x06, 0x07, 0x08, 0x09, 0x0B, 0x0C, 0x0D, 0x0E, 0x2E, 0x33, 0x43, 0x44,
+            0x47, 0x48, 0x4B, 0x4D, 0x4E, 0x53, 0x5B, 0x63, 0x8E, 0xA6, 0xE0,
+        ] {
             assert!(is_known_pid(pid), "{pid:02X}");
         }
         // PID 0x01 (monitor status) has a decoder of its own, and 0x12 isn't in the table.
-        for pid in [0x01, 0x02, 0x03, 0x12, 0x64, 0xFF] {
+        for pid in [
+            0x01, 0x02, 0x03, 0x12, 0x15, 0x24, 0x34, 0x54, 0x55, 0x64, 0xFF,
+        ] {
             assert!(!is_known_pid(pid), "{pid:02X}");
         }
     }
@@ -139,6 +144,64 @@ mod current_data {
     }
 
     #[test]
+    fn decodes_the_scalar_pids_the_toyotas_answer() {
+        // Bytes the Camry and the Venza sent (#448), except the odometer's, which are made up;
+        // the formulas are SAE J1979's.
+        for (reply, value, unit) in [
+            (&[0x41, 0x06, 0x85][..], 3.906_25, Unit::Percent),
+            (&[0x41, 0x07, 0x7F], -0.781_25, Unit::Percent),
+            (&[0x41, 0x07, 0x84], 3.125, Unit::Percent),
+            (&[0x41, 0x08, 0x80], 0.0, Unit::Percent),
+            (&[0x41, 0x09, 0x80], 0.0, Unit::Percent),
+            (&[0x41, 0x0E, 0x82], 1.0, Unit::Degrees),
+            (&[0x41, 0x0E, 0x8A], 5.0, Unit::Degrees),
+            (&[0x41, 0x2E, 0x00], 0.0, Unit::Percent),
+            (&[0x41, 0x43, 0x00, 0x33], 20.0, Unit::Percent),
+            (&[0x41, 0x44, 0x80, 0x00], 1.0, Unit::Ratio),
+            (&[0x41, 0x44, 0x80, 0x13], 1.000_58, Unit::Ratio),
+            (&[0x41, 0x47, 0x83], 51.372_55, Unit::Percent),
+            (&[0x41, 0x48, 0x83], 51.372_55, Unit::Percent),
+            (&[0x41, 0x4B, 0x83], 51.372_55, Unit::Percent),
+            (&[0x41, 0x4D, 0x00, 0x00], 0.0, Unit::Minutes),
+            (&[0x41, 0x4E, 0x02, 0x48], 584.0, Unit::Minutes),
+            (&[0x41, 0x53, 0x4C, 0xE5], 98.425, Unit::Kilopascals),
+            (&[0x41, 0x5B, 0x7A], 47.843_14, Unit::Percent),
+            (&[0x41, 0x8E, 0x80], 3.0, Unit::Percent),
+            (
+                &[0x41, 0xA6, 0x00, 0x01, 0xE2, 0x40],
+                12345.6,
+                Unit::Kilometres,
+            ),
+        ] {
+            assert_quantity(reply, value, unit);
+        }
+    }
+
+    #[test]
+    fn minutes_and_ratios_print_their_suffix() {
+        assert_eq!(Unit::Minutes.to_string(), "min");
+        assert_eq!(Unit::Ratio.to_string(), "");
+    }
+
+    #[test]
+    fn the_odometer_is_the_nearest_value_its_type_holds() {
+        for (tenths, want) in [
+            (16_777_217_u32, 1_677_721.7_f32),
+            (123_456_789, 12_345_678.9),
+            (u32::MAX, 429_496_729.5),
+        ] {
+            let mut reply = vec![0x41, 0xA6];
+            reply.extend(tenths.to_be_bytes());
+            let (value, unit) = quantity(&reply);
+            assert_eq!(unit, Unit::Kilometres);
+            assert!(
+                value.to_bits().abs_diff(want.to_bits()) <= 1,
+                "{tenths}: {value}, want {want}"
+            );
+        }
+    }
+
+    #[test]
     fn scalar_pids_reach_their_formula_limits() {
         for (reply, value, unit) in [
             (&[0x41, 0x10, 0xFF, 0xFF][..], 655.35, Unit::GramsPerSecond),
@@ -152,6 +215,37 @@ mod current_data {
             (&[0x41, 0x61, 0x00], -125.0, Unit::Percent),
             (&[0x41, 0x62, 0xFF], 130.0, Unit::Percent),
             (&[0x41, 0x63, 0xFF, 0xFF], 65535.0, Unit::NewtonMetres),
+            (&[0x41, 0x06, 0x00], -100.0, Unit::Percent),
+            (&[0x41, 0x06, 0xFF], 99.218_75, Unit::Percent),
+            (&[0x41, 0x07, 0x00], -100.0, Unit::Percent),
+            (&[0x41, 0x07, 0xFF], 99.218_75, Unit::Percent),
+            (&[0x41, 0x08, 0x00], -100.0, Unit::Percent),
+            (&[0x41, 0x08, 0xFF], 99.218_75, Unit::Percent),
+            (&[0x41, 0x09, 0x00], -100.0, Unit::Percent),
+            (&[0x41, 0x09, 0xFF], 99.218_75, Unit::Percent),
+            (&[0x41, 0x0E, 0x00], -64.0, Unit::Degrees),
+            (&[0x41, 0x0E, 0xFF], 63.5, Unit::Degrees),
+            (&[0x41, 0x2E, 0xFF], 100.0, Unit::Percent),
+            (&[0x41, 0x43, 0x00, 0x00], 0.0, Unit::Percent),
+            (&[0x41, 0x43, 0xFF, 0xFF], 25700.0, Unit::Percent),
+            (&[0x41, 0x44, 0x00, 0x00], 0.0, Unit::Ratio),
+            (&[0x41, 0x44, 0xFF, 0xFF], 1.999_969, Unit::Ratio),
+            (&[0x41, 0x47, 0x00], 0.0, Unit::Percent),
+            (&[0x41, 0x47, 0xFF], 100.0, Unit::Percent),
+            (&[0x41, 0x48, 0x00], 0.0, Unit::Percent),
+            (&[0x41, 0x48, 0xFF], 100.0, Unit::Percent),
+            (&[0x41, 0x4B, 0x00], 0.0, Unit::Percent),
+            (&[0x41, 0x4B, 0xFF], 100.0, Unit::Percent),
+            (&[0x41, 0x4D, 0xFF, 0xFF], 65535.0, Unit::Minutes),
+            (&[0x41, 0x4E, 0x00, 0x00], 0.0, Unit::Minutes),
+            (&[0x41, 0x4E, 0xFF, 0xFF], 65535.0, Unit::Minutes),
+            (&[0x41, 0x53, 0x00, 0x00], 0.0, Unit::Kilopascals),
+            (&[0x41, 0x53, 0xFF, 0xFF], 327.675, Unit::Kilopascals),
+            (&[0x41, 0x5B, 0x00], 0.0, Unit::Percent),
+            (&[0x41, 0x5B, 0xFF], 100.0, Unit::Percent),
+            (&[0x41, 0x8E, 0x00], -125.0, Unit::Percent),
+            (&[0x41, 0x8E, 0xFF], 130.0, Unit::Percent),
+            (&[0x41, 0xA6, 0x00, 0x00, 0x00, 0x00], 0.0, Unit::Kilometres),
         ] {
             assert_quantity(reply, value, unit);
         }
@@ -166,6 +260,14 @@ mod current_data {
             &[0x41, 0x5D, 0x69],
             &[0x41, 0x63, 0x02],
             &[0x41, 0x30],
+            &[0x41, 0x06],
+            &[0x41, 0x0E],
+            &[0x41, 0x43, 0x00],
+            &[0x41, 0x44, 0x80],
+            &[0x41, 0x4D, 0x00],
+            &[0x41, 0x4E, 0x02],
+            &[0x41, 0x53, 0x4C],
+            &[0x41, 0xA6, 0x00, 0x01, 0xE2],
         ] {
             let mut readings = decode_current_data(reply).unwrap();
             assert!(
@@ -629,6 +731,50 @@ mod freeze_frame {
                 [0xBE, 0x1F, 0xA8, 0x13]
             ))))
         );
+    }
+
+    #[test]
+    fn the_toyotas_scalar_pids_take_exactly_their_length() {
+        for (pid, len) in [
+            (0x06, 1),
+            (0x07, 1),
+            (0x08, 1),
+            (0x09, 1),
+            (0x0E, 1),
+            (0x2E, 1),
+            (0x43, 2),
+            (0x44, 2),
+            (0x47, 1),
+            (0x48, 1),
+            (0x4B, 1),
+            (0x4D, 2),
+            (0x4E, 2),
+            (0x53, 2),
+            (0x5B, 1),
+            (0x8E, 1),
+            (0xA6, 4),
+        ] {
+            let mut reply = vec![0x42, pid, 0x00];
+            reply.resize(3 + len, 0);
+            assert!(
+                matches!(
+                    decode_freeze_frame(&reply, pid, 0),
+                    Ok(FreezeFrameValue::Pid(Value::Quantity { .. }))
+                ),
+                "{pid:02X}"
+            );
+            assert_eq!(
+                decode_freeze_frame(&reply[..reply.len() - 1], pid, 0),
+                Err(Error::TooShort),
+                "{pid:02X}"
+            );
+            reply.push(0);
+            assert_eq!(
+                decode_freeze_frame(&reply, pid, 0),
+                Err(Error::Malformed),
+                "{pid:02X}"
+            );
+        }
     }
 
     #[test]

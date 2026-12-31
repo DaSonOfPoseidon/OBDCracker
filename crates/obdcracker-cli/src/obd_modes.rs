@@ -128,7 +128,7 @@ fn freeze_frame(out: &mut Vec<String>, id: u32, frame: &FreezeFrame) {
             for (pid, value) in pids {
                 out.push(match value {
                     Ok(PidValue::Quantity { value, unit }) => {
-                        // A count has no unit, so no trailing space either.
+                        // A count or a ratio has no unit, so no trailing space either.
                         format!("{id:03X} freeze frame PID {pid:02X} {value} {unit}")
                             .trim_end()
                             .to_owned()
