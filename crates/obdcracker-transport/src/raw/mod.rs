@@ -205,7 +205,10 @@ impl<P: CanPort> RawCan<P> {
         self.window = None;
         self.tp20 = None;
         for reply in std::mem::take(&mut self.ready) {
-            let line = format!("{:03X} {}", reply.source, hex(&reply.payload));
+            let address = reply
+                .address
+                .map_or_else(String::new, |a| format!("{a:02X} "));
+            let line = format!("{:03X} {address}{}", reply.source, hex(&reply.payload));
             self.push_event(LinkEvent::Unread {
                 at: SystemTime::now(),
                 line,

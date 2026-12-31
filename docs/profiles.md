@@ -63,7 +63,7 @@ what the descriptor positions mean is Audi's, so a pattern would be a guess.
 | `vag_address` | The VAG diagnostic address (`01` engine, `19` gateway), on VAG cars only. Unique. |
 | `request_id`, `response_id` | The 11-bit CAN IDs requests go to and the module answers on. Both in 0x700..=0x7FF and not the OBD-II broadcast 0x7DF. A CAN ID may be shared only by modules that each have an `extended_address`, all different. |
 | `protocol` | `uds` (ISO 14229 on ISO-TP), `kwp2000` (ISO 14230 on ISO-TP) or `tp20` (VW TP2.0 transport with KWP2000). Nothing reads a `kwp2000` module yet; a `tp20` module can be read through `tp20::ChannelSession` (#142), but scan doesn't read the profile's `tp20` modules yet (#170). The simulator only simulates `uds` modules from a fixture. |
-| `extended_address` | The sub-address byte for ISO-TP extended addressing, if the module uses it. 0x01 to 0x07 are refused ([why](safety.md#addressing)). A policy narrowed to the profile reaches the module only with this byte. The raw CAN backends and the simulator can send to it; the ELM327/STN driver and the CLI can't yet (#112). |
+| `extended_address` | The sub-address byte for ISO-TP extended addressing, if the module uses it. 0x01 to 0x07 and 0x10 to 0x1F are refused ([why](safety.md#addressing)). A policy narrowed to the profile reaches the module only with this byte. The raw CAN backends and the simulator can send to it; the ELM327/STN driver and the CLI can't yet (#112). |
 | `[[module.did]]` | The data identifiers the module can read beyond the standard ones. |
 | `[[module.dtc]]` | The manufacturer's names for some of the module's DTCs ([below](#dtc-names)). |
 
@@ -258,7 +258,7 @@ credits it, and none of it is in this repo.
   `tst` that isn't their `eax`.
 - **Shared IDs:** modules with their own `eax` may share a reply ID, and a request ID if they share the reply ID too.
   A module without `eax` that shares an ID with one that has it is left out; of any other two that can't share an ID,
-  both are. One whose `eax` the policy refuses (01 to 07) is left out, and a module without `eax` on its IDs still is.
+  both are. One whose `eax` the policy refuses (01 to 07, 10 to 1F) is left out, and a module without `eax` on its IDs still is.
 - **Protocol:** `uds` with any `22` command, `kwp2000` with only `21` (a comment says so). A module with only `01` is
   left out. `21` identifiers and `01` PIDs aren't listed, only counted in a note.
 - **DIDs**, from `22`: `text` where ISO 14229-1 says so, else `hex`. No `length`, since the signals give only a minimum,

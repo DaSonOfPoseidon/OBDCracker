@@ -71,10 +71,11 @@ clearing requests it may let a module accept stay locked by their own tiers.
 - **Extended addresses:** modules can share an 11-bit request and reply ID, told apart by an ISO-TP extended-address
   byte, the first data byte of every frame both ways (Toyota's body modules share `0x750`/`0x758`). Each is its own
   target (`Target::physical_extended`): the request ID follows the 11-bit rule above, and only a policy narrowed to
-  that ID and address approves it. Addresses `0x01..=0x07` are always refused, since a module on the same ID with
-  normal addressing would read the byte as a frame's length, and `01 04 ...` is OBD-II mode 04, which clears DTCs.
-  Such a module would take `0x10..=0x1F` as the start of a multi-frame message, which one request can't complete,
-  since every frame of it starts with the same byte.
+  that ID and address approves it. Addresses `0x01..=0x07` and `0x10..=0x1F` are always refused, since a module on
+  the same ID with normal addressing would act on them. It reads `0x01..=0x07` as a frame's length, and `01 04 ...`
+  is OBD-II mode 04, which clears DTCs. It reads `0x10..=0x1F` as the start of a multi-frame message: it would answer
+  with flow control and wait for more frames, which later requests to addresses such as `0x21` and `0x22` could look
+  like.
 - **Who sends to an extended address:** the raw CAN backends (gs_usb, SocketCAN) and the simulator put the address
   first in every frame, flow control included, and give it on the reply. The ELM327/STN driver can't yet (#112): it
   refuses such a request before writing anything. `DryRun` prints its frames, address byte first.
@@ -128,8 +129,9 @@ and calls its `before_send` argument with each token before putting the frame on
 `Ok`. `Audited` writes the frame to the audit log there (`"dir":"tx"`, `id` the token's destination, payload `30 00 00`,
 and for a module with an extended address, `address`, which the payload doesn't repeat), so a log that can't be written
 stops the frame, as it does for a request, and a crash during the send still leaves it on
-record. `Transport::recv_logged`'s default ignores `before_send`, since no backend sends under `recv` yet (the ELM327
-adapter sends its own flow control); a backend that does must override it, and a wrapper must forward it.
+record. The raw CAN backends (gs_usb, SocketCAN) send their flow control this way, under `recv`.
+`Transport::recv_logged`'s default ignores `before_send`, for a backend that sends nothing under `recv` (the ELM327
+adapter sends its own flow control); a backend that does send there must override it, and a wrapper must forward it.
 
 A window has no timer; the backend drops it when the transfer ends. It reads and writes frames with the request's
 addressing, and asks for block size 0 with no separation time.

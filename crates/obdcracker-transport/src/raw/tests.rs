@@ -1622,6 +1622,30 @@ fn a_late_reply_from_the_module_asked_before_is_not_this_ones() {
 }
 
 #[test]
+fn an_untaken_reply_is_logged_with_its_modules_address() {
+    let mut can = raw(Fake::answering(|sent| {
+        if sent.data[1] >> 4 == 1 {
+            vec![
+                frame(0x758, &[0x2A, 0x03, 0x7F, 0x22, 0x31]),
+                frame(0x758, &[0x2A, 0x30, 0, 0]),
+            ]
+        } else {
+            Vec::new()
+        }
+    }));
+    let long = [0x22, 0xF1, 0x87, 0xF1, 0x89, 0xF1, 0x90];
+    can.send(&behind_750(0x2A, &long)).unwrap();
+    can.settle().unwrap();
+    assert_eq!(unread_lines(&mut can), ["758 2A 7F 22 31"]);
+    // With normal addressing there is no byte to add.
+    let mut can = raw(answers_early_then_allows());
+    can.send(&long_request(Target::Physical(0x7E0), 21))
+        .unwrap();
+    can.settle().unwrap();
+    assert_eq!(unread_lines(&mut can), ["7E8 7F 19 31"]);
+}
+
+#[test]
 fn a_short_or_bad_frame_counts_only_with_the_modules_address() {
     let reply = payload_of(20);
     let ours = sub_frames(0x2A, &reply);
