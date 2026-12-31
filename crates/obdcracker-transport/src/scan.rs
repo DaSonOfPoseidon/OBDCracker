@@ -66,7 +66,8 @@ pub struct ExtraDid {
     /// How to show its value.
     pub format: DidFormat,
     /// Its value's length in bytes, if the module always sends this many. DIDs with a length
-    /// are read up to three to a request ([`docs/scanning.md#did-batching`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/scanning.md#did-batching)).
+    /// are read up to three to a request, two for a module with an extended address
+    /// ([`docs/scanning.md#did-batching`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/scanning.md#did-batching)).
     pub length: Option<u16>,
     /// The diagnostic session the module reads it in. One that needs the extended session is
     /// read only when [`ScanOptions::extended`] asks for it.
@@ -268,6 +269,16 @@ pub struct ModuleScan {
     /// The CAN ID it answers on.
     #[cfg_attr(feature = "serde", serde(with = "crate::json::can_id"))]
     pub response_id: u32,
+    /// Its extended address, from [`UdsModule::address`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::json::optional_byte"
+        )
+    )]
+    pub address: Option<u8>,
     /// Each of [`SCAN_DIDS`], then each of [`ScanModule::extra_dids`], and its value. Batching
     /// and re-reads: [`docs/scanning.md#did-batching`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/scanning.md#did-batching).
     #[cfg_attr(feature = "serde", serde(with = "crate::json::did_outcomes"))]
@@ -504,9 +515,14 @@ fn module_requests(
             .approve(Protocol::Uds, target, payload)
             .map_err(FingerprintError::Rejected)
     };
-    let target = Target::physical(scanned.module.request_id);
+    let target = scanned.module.target();
+    let most = if scanned.module.address.is_some() {
+        EXTENDED_BATCH
+    } else {
+        BATCH
+    };
     let did_requests = |dids: Vec<ExtraDid>| {
-        let batches = batches_of(&dids)
+        let batches = batches_of(&dids, most)
             .into_iter()
             .map(|batch| {
                 let mut payload = vec![uds::READ_DATA_BY_IDENTIFIER];
@@ -670,14 +686,17 @@ pub(crate) fn session_error(e: SessionError) -> Result<ReadError, ScanError> {
 
 // Three DIDs (7 bytes) fit one CAN frame, which every adapter driver can send.
 const BATCH: usize = 3;
+// An extended address takes a byte of the frame, and the ELM327 driver sends such a module one
+// frame only (6 bytes: `elm`), so two (5 bytes).
+const EXTENDED_BATCH: usize = 2;
 const READ_DIDS_REPLY: u8 = uds::READ_DATA_BY_IDENTIFIER + 0x40;
 
 // The most a short ISO-TP first frame declares.
 const MAX_REPLY: usize = 4095;
 
-// Groups the DIDs with a length, in order, up to BATCH a request and as many as one reply can
+// Groups the DIDs with a length, in order, up to `most` a request and as many as one reply can
 // carry. A DID left alone, or with length 0, is read on its own.
-fn batches_of(dids: &[ExtraDid]) -> Vec<Vec<usize>> {
+fn batches_of(dids: &[ExtraDid], most: usize) -> Vec<Vec<usize>> {
     let mut batches = Vec::new();
     let mut batch: Vec<usize> = Vec::new();
     let mut reply = 1;
@@ -686,7 +705,7 @@ fn batches_of(dids: &[ExtraDid]) -> Vec<Vec<usize>> {
             continue;
         };
         let size = 2 + usize::from(length);
-        if batch.len() == BATCH || reply + size > MAX_REPLY {
+        if batch.len() == most || reply + size > MAX_REPLY {
             batches.push(std::mem::take(&mut batch));
             reply = 1;
         }
@@ -944,7 +963,7 @@ fn scan_module<T: Transport + ?Sized>(
             // A module that answered nothing isn't there: no session to enter.
             Some(_) if !answered(&dids, batch_answered) => dids.extend(unread(ReadError::NoReply)),
             Some(s3) => {
-                let target = Target::physical(module.request_id);
+                let target = module.target();
                 match ExtendedSession::enter(transport, policy, target, timing, s3) {
                     Ok(mut session) => {
                         let (values, answered) = read_dids(&mut session, extended)?;
@@ -980,6 +999,7 @@ fn scan_module<T: Transport + ?Sized>(
     Ok(ModuleScan {
         name: module.name.clone(),
         response_id,
+        address: module.address,
         dids,
         dtc_count,
         dtcs,

@@ -67,6 +67,7 @@ fn gateway() -> UdsModule {
         name: "gateway".into(),
         request_id: 0x710,
         response_id: 0x77A,
+        address: None,
     }
 }
 
@@ -75,6 +76,7 @@ fn policy() -> Policy {
         .narrowed_to(&[ModuleIds {
             request: 0x710,
             reply: 0x77A,
+            address: None,
         }])
         .unwrap()
 }

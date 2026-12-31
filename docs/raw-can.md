@@ -12,6 +12,10 @@ backend](#the-requirements-and-their-tests).
 - Every ISO-TP frame is padded to 8 bytes with `0xAA`, as ISO 15765-4 requires; many ECUs drop a shorter one
   (`TxFrame::padded`). A VW TP2.0 frame is the opposite: it goes out at its own length, with nothing added
   (`TxFrame::exact`, [below](#vw-tp20)). A port sends the DLC the frame carries (`TxFrame::bytes`), never a fixed 8.
+- A module with an [extended address](safety.md#addressing) has it as the first byte of every frame both ways, flow
+  control included, which leaves 6 bytes in a single or consecutive frame and 5 in a first frame. A port's filter
+  can't look at it, so `RawCan` ignores a frame on the reply ID with another address or none, and logs it as an unread
+  line. Only flow control with the address paces a segmented request.
 - A port confirms a frame went out before `write` returns, and `RawCan` sends the next one only after that, so a
   transfer's frames can't pass each other (PCAN with several TX mailboxes did, python-can-isotp #66). A frame that
   isn't confirmed is an error and ends the transfer.

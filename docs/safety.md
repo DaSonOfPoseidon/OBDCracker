@@ -68,10 +68,31 @@ clearing requests it may let a module accept stay locked by their own tiers.
   - VAG: requests `0x17FC00xx`, answered on `0x17FE00xx`. Without a profile their reply IDs are unknown.
   - The ranges don't overlap the 11-bit one, so an ID's width follows from its value (`Target::physical`), and a
     29-bit ID is never sent as 11-bit or the other way round.
-- **Narrowing to a profile:** a request must go to one of its modules' request IDs, never a reply ID. A module's
-  reply ID must have its request ID's width: for 11-bit, `0x700..=0x7FF` but not `0x7DF`; for 29-bit, `0x18DAF1xx`
-  (`xx` not `0xF1`) or `0x17FE00xx`. An ID can't be both one module's request and a module's reply, and a request ID
-  has one reply ID. A profile only narrows, so it can't make a refused ID allowed.
+- **Extended addresses:** modules can share an 11-bit request and reply ID, told apart by an ISO-TP extended-address
+  byte, the first data byte of every frame both ways (Toyota's body modules share `0x750`/`0x758`). Each is its own
+  target (`Target::physical_extended`): the request ID follows the 11-bit rule above, and only a policy narrowed to
+  that ID and address approves it. Addresses `0x01..=0x07` and `0x10..=0x1F` are always refused, since a module on
+  the same ID with normal addressing could act on them. It reads `0x01..=0x07` as a frame's length, and `01 04 ...`
+  is OBD-II mode 04, which clears DTCs. It reads `0x11..=0x1F` as the start of a multi-frame message: it would answer
+  with flow control and wait for more frames, which later requests to addresses such as `0x21` and `0x22` could look
+  like. `0x10` starts one too when the byte after it makes a length over 7, as in the first frame of a segmented
+  request (`10 10 ..`); before a single frame's length byte it makes a length of 1 to 7, which ISO 15765-2 ignores.
+- **Who sends to an extended address:** the raw CAN backends (gs_usb, SocketCAN) and the simulator put the address
+  first in every frame, flow control included, and give it on the reply. The ELM327/STN driver has the adapter do the
+  same, for requests of one frame only, and turns that off before any other request
+  ([elm327.md](elm327.md#sub-addressed-modules); no real adapter or car has confirmed it). `DryRun` prints its
+  frames, address byte first.
+- **Looking behind a shared ID:** `scan --discover-extended` asks `22 F1 87`, a T0 read, once at each address of a
+  profile's [`[discovery_extended]`](profiles.md#discovery-ranges) range (twice for one `--patient-ids` names that
+  stayed silent), through a policy narrowed to the listed modules and those addresses. An address refused above is
+  left out of the range, so it is never asked, and no discovery pass sends a request without an address byte to the
+  table's IDs.
+- **Narrowing to a profile:** a request must go to one of its modules' request IDs, with that module's extended
+  address or none as it has, never to a reply ID. An extended address goes with 11-bit IDs only, and a request ID is
+  used either with addresses or without. A module's reply ID must have its request ID's width: for 11-bit,
+  `0x700..=0x7FF` but not `0x7DF`; for 29-bit, `0x18DAF1xx` (`xx` not `0xF1`) or `0x17FE00xx`. An ID can't be both one
+  module's request and a module's reply, and a request ID has one reply ID. A profile only narrows, so it can't make a
+  refused ID allowed.
 - **VW TP2.0:** the tester is address 0, never a channel setup's target, and neither is `0xF0..=0xFF`, the
   broadcast addresses, which more than one module may answer. A setup is `<address> C0 00 10 00 03 01` on `0x200`:
   the module picks the ID it listens on, and the tester asks to be answered on `0x300` (for KWP2000). The module
@@ -91,13 +112,16 @@ A token is minted only when all four rules hold:
 
 1. The reassembler asked for flow control: a real first frame or a block boundary. Nothing else mints one.
 2. The source matches the request: `0x7E8..=0x7EF` for the OBD-II broadcast, or `Approved::reply_id()` for a physical
-   target.
+   target. For a module with an extended address, the frame's first byte must be that address too.
 3. The destination is that source's physical request ID: the source minus 8 for the broadcast (never `0x7DF`), or the
    request's own target ID.
 4. The status is continue-to-send. Wait and overflow are never minted.
 
-A frame from any other ID is ignored, since foreign traffic is normal on a bus. A frame from an accepted source that
-doesn't parse or fit its transfer is an error and drops only that source's transfer.
+A frame from any other ID is ignored, since foreign traffic is normal on a bus. So is a frame from the reply ID with
+another extended address, or too short to have one: it belongs to another module that shares the ID, and a transfer
+under way goes on. A frame from an accepted source that doesn't parse or fit its transfer is an error and drops only
+that source's transfer. A module with an extended address gets its flow control behind it (`2A 30 00 00`), on the
+request ID it shares.
 
 **Fail closed:** a physical target with no known reply ID (`reply_id()` is `None`, as with a physical ID and no
 profile) never gets a token. The window still completes a single frame from any source, so the caller must check the
@@ -110,13 +134,15 @@ error and mints no token.
 
 **Logged before it is sent.** A backend that sends flow control while it receives implements `Transport::recv_logged`
 and calls its `before_send` argument with each token before putting the frame on the bus, sending only if that returns
-`Ok`. `Audited` writes the frame to the audit log there (`"dir":"tx"`, `id` the token's destination, payload `30 00 00`),
-so a log that can't be written stops the frame, as it does for a request, and a crash during the send still leaves it on
-record. `Transport::recv_logged`'s default ignores `before_send`, since no backend sends under `recv` yet (the ELM327
-adapter sends its own flow control); a backend that does must override it, and a wrapper must forward it.
+`Ok`. `Audited` writes the frame to the audit log there (`"dir":"tx"`, `id` the token's destination, payload `30 00 00`,
+and for a module with an extended address, `address`, which the payload doesn't repeat), so a log that can't be written
+stops the frame, as it does for a request, and a crash during the send still leaves it on
+record. The raw CAN backends (gs_usb, SocketCAN) send their flow control this way, under `recv`.
+`Transport::recv_logged`'s default ignores `before_send`, for a backend that sends nothing under `recv` (the ELM327
+adapter sends its own flow control); a backend that does send there must override it, and a wrapper must forward it.
 
-A window has no timer; the backend drops it when the transfer ends. It uses normal addressing and block size 0 with no
-separation time (extended addressing is #112).
+A window has no timer; the backend drops it when the transfer ends. It reads and writes frames with the request's
+addressing, and asks for block size 0 with no separation time.
 
 ## Back up before every change
 
@@ -146,8 +172,8 @@ What the tools do with it today (the CLI's rules are in [usage](usage.md#battery
 
 - Before any command that talks to the car, the CLI reads the voltage through the audited transport, so the reading
   is in the audit log, and warns when it is low or can't be read.
-- Long commands (a sweep of over 256 DIDs, `scan --discover --wide`, a `live` run with no `--duration` or one over 5
-  minutes) are refused below 11.8 V unless `--force-low-voltage` is given, and while they run the voltage is read again
+- Long commands (a sweep of over 256 DIDs, `scan --discover --wide`, `scan --discover-extended`, a `live` run with no
+  `--duration` or one over 5 minutes) are refused below 11.8 V unless `--force-low-voltage` is given, and while they run the voltage is read again
   every 50 requests (`live`: every 50 polls or 30 s). A reading below 11.8 V stops the run with what it found; a sweep
   leaves its extended session as it ends any other way. The sweep's and the discovery's are the library's
   `VoltageWatch` on `SweepOptions` and `DiscoverOptions`, so a program that imports the crates can use the same guard;
@@ -184,7 +210,8 @@ these keys for its `dir`:
 
 | `dir` | Keys |
 |---|---|
-| `tx`, `rx`, `tx_frame`, `rx_frame` | `id`, `payload` |
+| `tx`, `rx` | `id`, `payload`, and `address` to or from a module with an extended address (`payload` is without it) |
+| `tx_frame`, `rx_frame` | `id`, `payload` |
 | `cmd` | `cmd`, `answer` |
 | `unread`, `status` | `line` |
 | `setting` | `name`, `value` |
@@ -193,7 +220,8 @@ these keys for its `dir`:
 | `heard` | `id` (3 digits for an 11-bit ID, 8 for a 29-bit one), `payload` |
 | `err` | `op`, `error`, and `id` for a send |
 
-An `id` is upper-case hex in at least three digits, and a `payload` upper-case hex bytes separated by single spaces.
+An `id` is upper-case hex in at least three digits, a `payload` upper-case hex bytes separated by single spaces, and
+an `address` two upper-case hex digits.
 `audit_log::parse` (in `obdcracker-transport`, with its `serde` feature) reads a log back, and refuses a line that isn't
 one of these: an unknown `dir`, a key missing, extra or given twice, or a number or ID spelled another way. The error
 names the line and quotes nothing from it.

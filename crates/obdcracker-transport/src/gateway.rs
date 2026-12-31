@@ -3,7 +3,7 @@
 //! See docs/scanning.md#gateway-list.
 
 use obdcracker_core::uds;
-use obdcracker_safety::{Policy, Protocol, Target};
+use obdcracker_safety::{Policy, Protocol};
 
 use crate::fingerprint::{FingerprintError, ReadError, UdsModule, ask};
 use crate::{Timing, Transport};
@@ -62,7 +62,7 @@ pub fn read_gateway_list<T: Transport + ?Sized>(
     tables: GatewayTables,
     timing: Timing,
 ) -> Result<Result<GatewayList, ReadError>, FingerprintError> {
-    let target = Target::physical(module.request_id);
+    let target = module.target();
     let approve = |did: u16| {
         policy
             .approve(Protocol::Uds, target, &uds::read_did(did))

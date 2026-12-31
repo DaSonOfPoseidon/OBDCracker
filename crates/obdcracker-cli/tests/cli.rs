@@ -4990,3 +4990,800 @@ fn fingerprint_refuses_a_profile_with_neither_engine_nor_transmission() {
         assert_eq!(out.stdout, b"");
     }
 }
+
+// Modules that share 0x750, told apart by their extended address, over an ELM327 on TCP.
+mod sub_address {
+    use super::*;
+
+    const PROFILE: &str = r#"
+name = "body modules"
+bitrate = 500000
+
+[[module]]
+name = "engine"
+request_id = 0x7E0
+response_id = 0x7E8
+protocol = "uds"
+
+[[module]]
+name = "transmission"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x2A
+[[module.did]]
+id = 0x0101
+name = "first"
+decode = "hex"
+length = 2
+[[module.did]]
+id = 0x0102
+name = "second"
+decode = "hex"
+length = 1
+[[module.did]]
+id = 0x0103
+name = "third"
+decode = "hex"
+length = 2
+
+[[module]]
+name = "camera"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x40
+[[module.did]]
+id = 0x0101
+name = "first"
+decode = "hex"
+length = 4
+[[module.dtc]]
+code = "029900"
+text = "lens"
+
+[[module]]
+name = "park"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0x5F
+"#;
+
+    // Without the KWP2000 module, and with a 29-bit range to look in.
+    const DISCOVERY_29BIT: &str = "\n[discovery_29bit]\nfirst_request_id = 0x17FC0000\n\
+         last_request_id = 0x17FC0001\nreply_offset = 0x20000\n";
+
+    fn profile_file(name: &str, text: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("obdcracker-{}-{name}.toml", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn did_data(address: u8, did: u16) -> Option<&'static [u8]> {
+        match (address, did) {
+            (0x2A, 0x0101) => Some(&[0x01, 0x02]),
+            (0x2A, 0x0102) => Some(&[0x03]),
+            (0x2A, 0x0103) => Some(&[0x04, 0x05]),
+            (0x2A, 0xF187) => Some(b"GEAR"),
+            (0x40, 0x0101) => Some(&[0x0A, 0x0B, 0x0C, 0x0D]),
+            (0x40, 0xF187) => Some(b"CAM"),
+            _ => None,
+        }
+    }
+
+    fn module_answer(address: u8, request: &[u8]) -> Vec<u8> {
+        match request {
+            [0x22, dids @ ..] => {
+                let mut reply = vec![0x62];
+                for did in dids.chunks(2) {
+                    if let Some(data) = did_data(address, u16::from_be_bytes([did[0], did[1]])) {
+                        reply.extend(did);
+                        reply.extend(data);
+                    }
+                }
+                if reply.len() == 1 {
+                    vec![0x7F, 0x22, 0x31]
+                } else {
+                    reply
+                }
+            }
+            [0x19, 0x01, _] => vec![0x59, 0x01, 0xFF, 0x01, 0x00, 0x01],
+            [0x19, 0x02, _] => vec![0x59, 0x02, 0xFF, 0x02, 0x99, 0x00, 0x2A],
+            [0x19, sub @ (0x04 | 0x06), 0x02, 0x99, 0x00, _] => {
+                vec![0x59, *sub, 0x02, 0x99, 0x00, 0x2A]
+            }
+            [sid, ..] => vec![0x7F, *sid, 0x11],
+            [] => Vec::new(),
+        }
+    }
+
+    fn car() -> SocketAddr {
+        wifi_adapter_answering(|header, frame| match (header, frame) {
+            (0x750, [address @ (0x2A | 0x40), request @ ..]) => {
+                vec![(0x758, module_answer(*address, request))]
+            }
+            _ => Vec::new(),
+        })
+    }
+
+    // Runs `words` against the car, and gives the output, stdout, stderr and the audit log.
+    fn run(name: &str, words: &[&str]) -> (Output, String, String, String) {
+        run_against(car(), name, PROFILE, words)
+    }
+
+    fn run_against(
+        adapter: SocketAddr,
+        name: &str,
+        profile: &str,
+        words: &[&str],
+    ) -> (Output, String, String, String) {
+        let profile = profile_file(name, profile);
+        let log = temp_log(name);
+        let addr = adapter.to_string();
+        let mut args = vec![
+            "--tcp",
+            &addr,
+            "--profile",
+            profile.to_str().unwrap(),
+            "--audit-log",
+            log.to_str().unwrap(),
+        ];
+        args.extend(words);
+        let out = obdcracker(&args);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        let audit = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        let _ = std::fs::remove_file(&profile);
+        (out, stdout, stderr, audit)
+    }
+
+    fn has(text: &str, lines: &[&str]) {
+        for line in lines {
+            assert!(
+                text.lines().any(|l| l.starts_with(line)),
+                "no line starting {line:?} in:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scan_names_each_module_behind_one_id_and_its_address() {
+        let (out, stdout, stderr, _) = run("sub-scan", &["scan", "--dtc-detail"]);
+        assert!(out.status.success(), "{stderr}");
+        has(
+            &stdout,
+            &[
+                "758/2A transmission F187 GEAR",
+                "758/2A transmission 0101 [01 02]",
+                "758/2A transmission 0103 [04 05]",
+                "758/40 camera F187 CAM",
+                "758/40 camera 0101 [0A 0B 0C 0D]",
+                "758/2A transmission DTC format 01",
+                "758/40 camera DTC 029900 \"lens\"",
+                "758/40 camera DTC 029900 \"lens\" snapshots:",
+                "758/2A transmission DTC 029900",
+                "758/2A transmission DTC 029900 extended data:",
+            ],
+        );
+        // A plain module's ID is as before.
+        has(&stdout, &["7E8 engine F187 (no reply)"]);
+        assert!(
+            stderr.contains("skipping park: it isn't plain UDS, which scan needs"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn a_scan_document_carries_each_modules_address() {
+        let (out, stdout, stderr, _) = run("sub-json", &["--json", "scan"]);
+        assert!(out.status.success(), "{stderr}");
+        let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let modules: Vec<_> = document["result"]["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["name"].clone(), m.get("address").cloned()))
+            .collect();
+        assert_eq!(
+            modules,
+            [
+                ("engine".into(), None),
+                ("transmission".into(), Some("2A".into())),
+                ("camera".into(), Some("40".into())),
+            ]
+        );
+        assert_eq!(document["schema"], 2);
+    }
+
+    #[test]
+    fn each_single_module_command_reads_the_module_named_and_shows_its_address() {
+        let (out, stdout, stderr, _) = run("sub-fingerprint", &["fingerprint"]);
+        assert!(out.status.success(), "{stderr}");
+        has(&stdout, &["758/2A transmission F187 GEAR"]);
+
+        let (out, stdout, stderr, _) = run(
+            "sub-dtc",
+            &["dtc", "--module", "camera", "--code", "029900"],
+        );
+        assert!(out.status.success(), "{stderr}");
+        has(
+            &stdout,
+            &[
+                "758/40 camera DTC 029900 \"lens\" snapshots:",
+                "758/40 camera DTC 029900 \"lens\" extended data:",
+            ],
+        );
+
+        let (out, stdout, stderr, _) = run(
+            "sub-read",
+            &["read-dids", "--module", "camera", "--did", "0101"],
+        );
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(stdout, "758/40 camera 0101 [0A 0B 0C 0D]\n");
+
+        let words = ["sweep", "--module", "camera", "--range", "0100-0102"];
+        let (out, stdout, stderr, _) = run("sub-sweep", &words);
+        assert!(out.status.success(), "{stderr}");
+        has(&stdout, &["758/40 camera 0101 [0A 0B 0C 0D]"]);
+        assert!(stderr.contains("reads of camera (750/40),"), "{stderr}");
+    }
+
+    // More than two DIDs don't fit one extended frame: an ELM327 refuses the request, and no
+    // one-DID read goes first, as that would be sent for nothing.
+    #[test]
+    fn a_read_of_too_many_dids_is_refused_before_anything_is_sent_to_the_module() {
+        for dids in ["0101,0102,0103", "0101,0102,0103,F187"] {
+            let words = ["read-dids", "--module", "transmission", "--did", dids];
+            let (out, _, stderr, audit) = run("sub-long", &words);
+            assert!(!out.status.success(), "{stderr}");
+            assert!(stderr.contains("at most 6 bytes"), "{stderr}");
+            // The one request refused, and no shorter one before it.
+            let sent = audit
+                .lines()
+                .filter(|line| line.contains("\"dir\":\"tx\",\"id\":\"750\""))
+                .count();
+            assert_eq!(sent, 1, "{audit}");
+        }
+    }
+
+    #[test]
+    fn live_values_name_each_module_behind_one_id_in_the_table_and_the_csv() {
+        let csv = std::env::temp_dir().join(format!("obdcracker-{}-sub.csv", std::process::id()));
+        let _ = std::fs::remove_file(&csv);
+        let words = [
+            "live",
+            "--did",
+            "transmission:0101",
+            "--did",
+            "transmission:0102",
+            "--did",
+            "transmission:0103",
+            "--did",
+            "camera:0101",
+            "--duration",
+            "1ms",
+            "--csv",
+            csv.to_str().unwrap(),
+        ];
+        let (out, stdout, stderr, _) = run("sub-live", &words);
+        assert!(out.status.success(), "{stderr}");
+        for value in [
+            "758/2A transmission 0101 [01 02]",
+            "758/2A transmission 0102 [03]",
+            "758/2A transmission 0103 [04 05]",
+            "758/40 camera 0101 [0A 0B 0C 0D]",
+        ] {
+            assert!(stdout.contains(value), "{stdout}");
+        }
+        let rows = std::fs::read_to_string(&csv).unwrap();
+        let _ = std::fs::remove_file(&csv);
+        has(
+            &rows,
+            &[
+                "0,\"758/2A\",\"0101\",\"[01 02]\",\"\"",
+                "0,\"758/40\",\"0101\",\"[0A 0B 0C 0D]\",\"\"",
+            ],
+        );
+    }
+
+    fn dry_run(name: &str, profile: &str, words: &[&str]) -> (Output, String) {
+        let profile = profile_file(name, profile);
+        let log = temp_log(name);
+        let mut args = vec![
+            "--dry-run",
+            "--profile",
+            profile.to_str().unwrap(),
+            "--audit-log",
+            log.to_str().unwrap(),
+        ];
+        args.extend(words);
+        let out = obdcracker(&args);
+        let _ = std::fs::remove_file(&log);
+        let _ = std::fs::remove_file(&profile);
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out, stdout)
+    }
+
+    #[test]
+    fn a_dry_run_prints_the_address_byte_first() {
+        let cases: [(&[&str], &[&str]); 6] = [
+            (
+                &["scan"],
+                &[
+                    "750 2A 03 22 F1 87",
+                    "750 2A 05 22 01 01 01 02",
+                    "750 40 03 19 02 AF",
+                    "and, to each module: 22 reads of its DIDs (up to three to a request, two to a \
+                     module with an extended address)",
+                ],
+            ),
+            (&["fingerprint"], &["750 2A 03 22 F1 87"]),
+            (
+                &["dtc", "--module", "camera", "--code", "029900"],
+                &["750 40 06 19 04 02 99 00 FF"],
+            ),
+            (
+                &[
+                    "read-dids",
+                    "--module",
+                    "transmission",
+                    "--did",
+                    "0101,0102,0103",
+                ],
+                &[
+                    "750 2A 10 07 22 01 01 01 02",
+                    "750 2A 21 01 03",
+                    "a live read sends the request once; an ELM327 refuses one this long",
+                    "the request goes to transmission (750/2A)",
+                ],
+            ),
+            (
+                &["sweep", "--module", "camera", "--range", "0101-0101"],
+                &["750 40 03 22 01 01"],
+            ),
+            (
+                &[
+                    "live",
+                    "--did",
+                    "transmission:0101",
+                    "--did",
+                    "transmission:0102",
+                    "--did",
+                    "transmission:0103",
+                ],
+                &[
+                    "750 2A 05 22 01 01 01 02",
+                    "750 2A 03 22 01 03",
+                    "a module with an extended address takes two DIDs a request, so its further",
+                ],
+            ),
+        ];
+        for (words, lines) in cases {
+            let (out, stdout) = dry_run("sub-dry", PROFILE, words);
+            assert!(out.status.success(), "{words:?}: {stdout}");
+            has(&stdout, lines);
+        }
+    }
+
+    // The 29-bit pass narrows the policy to the modules already known as well as the ones it
+    // finds, so it needs their addresses.
+    #[test]
+    fn a_29_bit_discovery_keeps_the_known_modules_addresses() {
+        let (uds, _) = PROFILE.split_once("[[module]]\nname = \"park\"").unwrap();
+        let profile = format!("{uds}{DISCOVERY_29BIT}");
+        let (out, stdout) = dry_run("sub-29", &profile, &["scan", "--discover-29bit"]);
+        assert!(out.status.success(), "{stdout}");
+        has(&stdout, &["750 2A 03 22 F1 87"]);
+    }
+
+    // A scan's audit log drafts a profile that finds the same modules again.
+    #[test]
+    fn a_scans_log_drafts_a_profile_that_scans_the_same_modules() {
+        let (_, _, stderr, audit) = run("sub-draft", &["scan"]);
+        assert!(!audit.is_empty(), "{stderr}");
+        let log = profile_file("sub-draft-log", &audit);
+        let out = obdcracker(&["profile", "draft", log.to_str().unwrap()]);
+        let _ = std::fs::remove_file(&log);
+        let drafted = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let profile = profile_file("sub-drafted", &drafted);
+        let log = temp_log("sub-drafted");
+        let addr = car().to_string();
+        let out = obdcracker(&[
+            "--tcp",
+            &addr,
+            "--profile",
+            profile.to_str().unwrap(),
+            "--audit-log",
+            log.to_str().unwrap(),
+            "scan",
+        ]);
+        let _ = std::fs::remove_file(&log);
+        let _ = std::fs::remove_file(&profile);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{drafted}");
+        has(
+            &stdout,
+            &[
+                "758/2A module 750/2A F187 GEAR",
+                "758/40 module 750/40 F187 CAM",
+            ],
+        );
+    }
+
+    // Nothing listed behind 750: only where to look.
+    const LOOK: &str = r#"
+name = "unknown body"
+bitrate = 500000
+
+[[module]]
+name = "engine"
+request_id = 0x7E0
+response_id = 0x7E8
+protocol = "uds"
+
+[discovery_extended]
+request_id = 0x750
+reply_id = 0x758
+first_address = 0x28
+last_address = 0x41
+"#;
+
+    const PASSES: &str = "\n[discovery]\nfirst_request_id = 0x710\nlast_request_id = 0x713\n\
+         reply_offset = 0x6A\n";
+
+    fn table(first: u8, last: u8) -> String {
+        format!(
+            "\n[discovery_extended]\nrequest_id = 0x750\nreply_id = 0x758\n\
+             first_address = {first}\nlast_address = {last}\n"
+        )
+    }
+
+    fn count(text: &str, start: &str) -> usize {
+        text.lines().filter(|line| line.starts_with(start)).count()
+    }
+
+    #[test]
+    fn discover_extended_finds_and_scans_the_modules_behind_the_id() {
+        let (out, stdout, stderr, _) =
+            run_against(car(), "ext-alone", LOOK, &["scan", "--discover-extended"]);
+        assert!(out.status.success(), "{stderr}");
+        has(
+            &stdout,
+            &[
+                "758/2A found at 750/2A (not in profile), F187 GEAR",
+                "758/40 found at 750/40 (not in profile), F187 CAM",
+                "extended discovery: 2 of 26 addresses answered",
+                "758/2A module-750/2A F187 GEAR",
+                "758/40 module-750/40 F187 CAM",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_listed_module_that_answers_keeps_its_name_and_is_scanned_once() {
+        let profile = format!("{PROFILE}{}", table(0x28, 0x41));
+        let (out, stdout, stderr, _) = run_against(
+            car(),
+            "ext-listed",
+            &profile,
+            &["scan", "--discover-extended"],
+        );
+        assert!(out.status.success(), "{stderr}");
+        has(
+            &stdout,
+            &[
+                "758/2A found at 750/2A (profile: transmission), F187 GEAR",
+                "758/40 found at 750/40 (profile: camera), F187 CAM",
+            ],
+        );
+        assert_eq!(count(&stdout, "758/2A transmission F187"), 1, "{stdout}");
+        assert_eq!(count(&stdout, "758/40 camera F187"), 1, "{stdout}");
+        assert!(!stdout.contains("module-750"), "{stdout}");
+    }
+
+    #[test]
+    fn a_scan_after_every_pass_reads_all_that_was_found() {
+        let profile = format!("{LOOK}{PASSES}{DISCOVERY_29BIT}");
+        let adapter = wifi_adapter_answering(|header, frame| {
+            let part = |reply| vec![(reply, b"\x62\xF1\x87PART".to_vec())];
+            match (header, frame) {
+                (0x750, [address @ (0x2A | 0x40), request @ ..]) => {
+                    vec![(0x758, module_answer(*address, request))]
+                }
+                (0x712, [0x22, 0xF1, 0x87]) => part(0x77C),
+                (0x17FC_0001, [0x22, 0xF1, 0x87]) => part(0x17FE_0001),
+                _ => Vec::new(),
+            }
+        });
+        let (out, stdout, stderr, _) = run_against(
+            adapter,
+            "ext-passes",
+            &profile,
+            &[
+                "scan",
+                "--discover",
+                "--discover-29bit",
+                "--discover-extended",
+            ],
+        );
+        assert!(out.status.success(), "{stderr}");
+        has(
+            &stdout,
+            &[
+                "77C module-712 F187 PART",
+                "17FE0001 module-17FC0001 F187 PART",
+                "758/2A module-750/2A F187 GEAR",
+                "758/40 module-750/40 F187 CAM",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_dry_run_of_discover_extended_asks_every_allowed_address_in_order() {
+        let asked = |first: u8, last: u8| {
+            let profile = format!("name = \"x\"\nbitrate = 500000\n{}", table(first, last));
+            let (out, stdout) = dry_run("ext-dry", &profile, &["scan", "--discover-extended"]);
+            assert!(out.status.success(), "{stdout}");
+            let lines: Vec<String> = stdout
+                .lines()
+                .filter(|line| line.starts_with("750 ") && line.ends_with("03 22 F1 87"))
+                .map(str::to_owned)
+                .collect();
+            has(
+                &stdout,
+                &[&format!(
+                    "extended discovery: 0 of {} addresses answered",
+                    lines.len()
+                )],
+            );
+            lines
+        };
+        assert_eq!(
+            asked(0x0F, 0x20),
+            ["750 0F 03 22 F1 87", "750 20 03 22 F1 87"]
+        );
+        let every: Vec<String> = (0..=0xFF_u8)
+            .filter(|a| !(0x01..=0x07).contains(a) && !(0x10..=0x1F).contains(a))
+            .map(|a| format!("750 {a:02X} 03 22 F1 87"))
+            .collect();
+        assert_eq!(asked(0x00, 0xFF), every);
+    }
+
+    #[test]
+    fn plain_discovery_never_asks_the_tables_ids_without_an_address() {
+        let range = "\n[discovery]\nfirst_request_id = 0x700\nlast_request_id = 0x7F7\n\
+                     reply_offset = 0x8\n";
+        let profile = format!("{LOOK}{range}");
+        let (out, stdout) = dry_run(
+            "ext-plain",
+            &profile,
+            &["scan", "--discover", "--discover-tp20"],
+        );
+        // No TP2.0 list, so nothing is sent.
+        assert_eq!(out.status.code(), Some(2), "{stdout}");
+        let (out, stdout) = dry_run("ext-plain", &profile, &["scan", "--discover"]);
+        assert!(out.status.success(), "{stdout}");
+        has(&stdout, &["710 03 22 F1 87", "760 03 22 F1 87"]);
+        assert_eq!(count(&stdout, "750 "), 0, "{stdout}");
+        assert_eq!(count(&stdout, "758 "), 0, "{stdout}");
+    }
+
+    #[test]
+    fn discover_extended_needs_a_profile_with_the_table() {
+        let out = obdcracker(&["--dry-run", "scan", "--discover-extended"]);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("--discover-extended needs a profile with a [discovery_extended] table"),
+            "{error}"
+        );
+        let out = obdcracker(&[
+            "--dry-run",
+            "--profile",
+            "a7",
+            "scan",
+            "--discover-extended",
+        ]);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("[discovery_extended]") && error.contains("a7 has none"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn patient_ids_asks_an_address_again() {
+        let mut camera_asked = 0;
+        let adapter = wifi_adapter_answering(move |header, frame| match (header, frame) {
+            (0x750, [0x40, 0x22, 0xF1, 0x87]) => {
+                camera_asked += 1;
+                if camera_asked == 1 {
+                    Vec::new()
+                } else {
+                    vec![(0x758, module_answer(0x40, &[0x22, 0xF1, 0x87]))]
+                }
+            }
+            (0x750, [address @ (0x2A | 0x40), request @ ..]) => {
+                vec![(0x758, module_answer(*address, request))]
+            }
+            _ => Vec::new(),
+        });
+        let (out, stdout, stderr, _) = run_against(
+            adapter,
+            "ext-patient",
+            LOOK,
+            &[
+                "scan",
+                "--discover-extended",
+                "--patient-ids",
+                "750/2a,750/40",
+            ],
+        );
+        assert!(out.status.success(), "{stderr}");
+        has(
+            &stdout,
+            &[
+                "extended discovery: 1 of 26 addresses answered",
+                "758/40 found at 750/40 (not in profile), F187 CAM",
+                "758/40 module-750/40 F187 CAM",
+            ],
+        );
+        // 2A answered the first pass, so only 40 was asked again.
+        let again = stdout
+            .lines()
+            .find(|line| line.starts_with("extended patient recheck"))
+            .unwrap_or_else(|| panic!("{stdout}"));
+        assert!(again.ends_with("1 of 1 addresses answered"), "{again}");
+    }
+
+    #[test]
+    fn patient_ids_refuses_what_no_pass_asks() {
+        let profile = format!("{LOOK}{PASSES}");
+        let refused = |flags: &[&str], ids: &str, message: &str| {
+            let mut words = vec!["scan"];
+            words.extend(flags);
+            words.extend(["--patient-ids", ids]);
+            let (out, stdout) = dry_run("ext-patient-bad", &profile, &words);
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{flags:?} {ids:?}: {error}");
+            assert!(stdout.is_empty(), "nothing sent: {stdout}");
+            assert!(error.contains(message), "{flags:?} {ids:?}: {error}");
+        };
+        let extended: &[&str] = &["--discover-extended"];
+        let plain: &[&str] = &["--discover"];
+        let both: &[&str] = &["--discover", "--discover-extended"];
+        for flags in [extended, plain, both] {
+            refused(flags, "750", "give its address too");
+        }
+        for ids in ["750/01", "750/07", "750/1F", "750/42", "751/2A"] {
+            refused(extended, ids, "extended discovery asks");
+        }
+        refused(extended, "750/2A,750/2a", "750/2A is listed twice");
+        for ids in [
+            "750/", "750/2", "750/02A", "750/+A", "750/2G", "/2A", "750/2A/1",
+        ] {
+            refused(extended, ids, "isn't a request ID");
+        }
+        refused(plain, "750/2A", "needs --discover-extended");
+        refused(extended, "712", "712 needs --discover");
+        refused(&[], "750/2A", "--discover");
+        let (out, stdout) = dry_run(
+            "ext-patient-both",
+            &profile,
+            &[
+                "scan",
+                "--discover",
+                "--discover-extended",
+                "--patient-ids",
+                "712,750/2A",
+            ],
+        );
+        assert!(out.status.success(), "{stdout}");
+        assert_eq!(count(&stdout, "712 03 22 F1 87"), 2, "{stdout}");
+        assert_eq!(count(&stdout, "750 2A 03 22 F1 87"), 2, "{stdout}");
+    }
+
+    #[test]
+    fn a_json_scan_lists_the_modules_discover_extended_found() {
+        let (out, stdout, stderr, _) = run_against(
+            car(),
+            "ext-json",
+            LOOK,
+            &["--json", "scan", "--discover-extended"],
+        );
+        assert!(out.status.success(), "{stderr}");
+        has(&stderr, &["758/2A found at 750/2A (not in profile)"]);
+        let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let modules: Vec<_> = document["result"]["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["name"].clone(), m.get("address").cloned()))
+            .collect();
+        assert_eq!(
+            modules,
+            [
+                ("engine".into(), None),
+                ("module-750/2A".into(), Some("2A".into())),
+                ("module-750/40".into(), Some("40".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn discover_extended_with_nothing_behind_the_id_finds_nothing() {
+        let adapter = wifi_adapter_answering(|_, _| Vec::new());
+        let (out, stdout, stderr, _) = run_against(
+            adapter,
+            "ext-silent",
+            LOOK,
+            &["scan", "--discover-extended"],
+        );
+        assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+        has(&stdout, &["extended discovery: 0 of 26 addresses answered"]);
+        assert!(stderr.contains("nothing answered"), "{stderr}");
+    }
+
+    #[test]
+    fn a_discovery_runs_log_drafts_the_modules_it_found() {
+        let (_, _, stderr, audit) =
+            run_against(car(), "ext-draft", LOOK, &["scan", "--discover-extended"]);
+        let log = profile_file("ext-draft-log", &audit);
+        let out = obdcracker(&["profile", "draft", log.to_str().unwrap()]);
+        let _ = std::fs::remove_file(&log);
+        assert!(out.status.success(), "{stderr}");
+        let drafted = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(count(&drafted, "extended_address = "), 2, "{drafted}");
+        let (out, stdout, stderr, _) = run_against(car(), "ext-drafted", &drafted, &["scan"]);
+        assert!(out.status.success(), "{stderr}{drafted}");
+        has(
+            &stdout,
+            &[
+                "758/2A module 750/2A F187 GEAR",
+                "758/40 module 750/40 F187 CAM",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_discovery_range_of_only_shared_ids_says_so() {
+        let range = |first: u32, last: u32, more: &str| {
+            format!(
+                "{PROFILE}\n[discovery]\nfirst_request_id = {first}\nlast_request_id = {last}\n\
+                 reply_offset = 0x8\n{more}"
+            )
+        };
+        for (profile, words, message) in [
+            (
+                range(0x750, 0x750, ""),
+                &["scan", "--discover"][..],
+                "--discover has nothing to ask",
+            ),
+            // The wide range is 750 alone.
+            (
+                range(0x748, 0x74F, "wide_last_request_id = 0x750\n"),
+                &["scan", "--discover", "--wide"],
+                "--wide has nothing to ask",
+            ),
+        ] {
+            let (out, stdout) = dry_run("ext-shared", &profile, words);
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{words:?}: {error}");
+            assert!(stdout.is_empty(), "{stdout}");
+            assert!(error.contains(message), "{error}");
+            assert!(!error.contains("has none"), "{error}");
+        }
+    }
+}

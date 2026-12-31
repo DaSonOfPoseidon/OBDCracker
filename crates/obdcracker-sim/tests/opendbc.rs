@@ -4,16 +4,19 @@
 //! #12).
 
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use obdcracker_core::obd;
 use obdcracker_core::response;
 use obdcracker_core::uds::{self, did};
-use obdcracker_safety::{Approved, Policy, Protocol, Target};
+use obdcracker_profile::Profile;
+use obdcracker_safety::{Approved, ModuleIds, Policy, Protocol, Target};
+use obdcracker_sim::SimBus;
 use obdcracker_transport::fingerprint::{
     DidValue, IDENTIFICATION_DIDS, ReadError, UdsModule, fingerprint,
 };
-use obdcracker_transport::{Error, Response, Timing, Transport};
+use obdcracker_transport::{Error, Expect, Response, Timing, Transport, exchange};
 use serde::Deserialize;
 
 // Answers each request as it's sent, from the request's CAN ID and payload.
@@ -503,6 +506,7 @@ fn fingerprint_reads_real_ford_software_numbers() {
             name: reply.ecu.clone(),
             request_id: reply.request_id,
             response_id: reply.response_id,
+            address: None,
         };
         let (request_id, response_id) = (module.request_id, module.response_id);
         let mut car = Scripted {
@@ -604,6 +608,7 @@ fn fingerprint_addresses_a_honda_module_at_its_29_bit_id() {
         name: reply.ecu,
         request_id: reply.request_id,
         response_id: reply.response_id,
+        address: None,
     };
     let timing = Timing {
         p2: Duration::from_millis(5),
@@ -955,26 +960,99 @@ fn toyota_padding_is_removed_and_nothing_else() {
     }
 }
 
+// The policy narrowed to the one module behind a sub-address, as a profile would list it.
+fn narrowed_to_sub_address(reply: &ToyotaReply, address: u8) -> Policy {
+    Policy::read_only()
+        .narrowed_to(&[ModuleIds {
+            request: reply.request_id,
+            reply: reply.response_id,
+            address: Some(address),
+        }])
+        .unwrap()
+}
+
 #[test]
-fn toyota_obd_and_f181_reads_are_approved_and_only_the_obd_engine_has_a_known_reply_id() {
-    let policy = Policy::read_only();
+fn toyota_obd_and_f181_reads_are_approved_with_the_reply_id_the_policy_can_know() {
     for (reply, want) in toyota_paired() {
-        // Addressing through a sub-address stays with #112, and the policy doesn't approve
-        // KWP2000's `1A 88 01` yet (#280).
-        if want.form == Kwp || reply.sub_address.is_some() {
+        // The policy doesn't approve KWP2000's `1A 88 01` yet (#280).
+        if want.form == Kwp {
             continue;
         }
         let request = match want.form {
             Calids => obd::vehicle_info(0x04).to_vec(),
             _ => uds::read_did(0xF181).to_vec(),
         };
-        let approved = policy
-            .approve(Protocol::Uds, Target::physical(reply.request_id), &request)
-            .unwrap_or_else(|e| panic!("{}: {e:?}", what(&reply)));
         // ISO 15765-4 gives only 0x7E0..=0x7E7 a reply ID; the others need a profile that lists
         // them (the +8 of the fixture is opendbc's rule, not the policy's).
-        let known = (reply.request_id == 0x7E0).then_some(reply.response_id);
+        let (policy, target, known) = match reply.sub_address {
+            Some(address) => (
+                narrowed_to_sub_address(&reply, address),
+                Target::physical_extended(reply.request_id, address),
+                Some(reply.response_id),
+            ),
+            None => (
+                Policy::read_only(),
+                Target::physical(reply.request_id),
+                (reply.request_id == 0x7E0).then_some(reply.response_id),
+            ),
+        };
+        let approved = policy
+            .approve(Protocol::Uds, target, &request)
+            .unwrap_or_else(|e| panic!("{}: {e:?}", what(&reply)));
         assert_eq!(approved.reply_id(), known, "{}", what(&reply));
+    }
+}
+
+#[test]
+fn toyota_sub_addressed_f181_reads_are_answered_by_the_sim_module_at_that_address() {
+    let behind: Vec<_> = toyota_with(Software)
+        .into_iter()
+        .filter_map(|(reply, _)| reply.sub_address.map(|address| (reply, address)))
+        .collect();
+    // The Corolla's radar and camera, both on 0x750.
+    assert_eq!(behind.len(), 2);
+    let mut profile = "name = \"corolla\"\nbitrate = 500000\n".to_owned();
+    let mut fixture = String::new();
+    for (reply, address) in &behind {
+        write!(
+            profile,
+            "[[module]]\nname = \"{}\"\nrequest_id = {}\nresponse_id = {}\nprotocol = \"uds\"\n\
+             extended_address = {address}\n",
+            reply.ecu, reply.request_id, reply.response_id
+        )
+        .unwrap();
+        // The fixture takes the value alone, without `62 F1 81`.
+        write!(
+            fixture,
+            "[[ecu]]\nmodule = \"{}\"\n[[ecu.did]]\nid = 0xF181\nhex = \"{}\"\n",
+            reply.ecu,
+            &reply.payload[9..]
+        )
+        .unwrap();
+    }
+    let mut bus = SimBus::new(&Profile::from_toml(&profile).unwrap(), &fixture).unwrap();
+    for (reply, address) in behind {
+        let request = narrowed_to_sub_address(&reply, address)
+            .approve(
+                Protocol::Uds,
+                Target::physical_extended(reply.request_id, address),
+                &uds::read_did(0xF181),
+            )
+            .unwrap();
+        let replies = exchange(
+            &mut bus,
+            &request,
+            Expect::Module(reply.response_id),
+            Timing::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            replies,
+            [Response::new(reply.response_id, hex_bytes(&reply.payload))
+                .with_address(Some(address))],
+            "{}",
+            what(&reply)
+        );
     }
 }
 

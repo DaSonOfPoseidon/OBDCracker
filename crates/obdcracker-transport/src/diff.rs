@@ -3,10 +3,12 @@
 //! already read (or a document written by `--json`, read back with the `serde` feature).
 //! See [`docs/usage.md#diff`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/usage.md#diff).
 //!
-//! - ECUs are matched by their reply CAN ID, and modules by name and reply CAN ID together: a module
-//!   under another response ID is one removed and one added, not changed.
+//! - ECUs are matched by their reply CAN ID, and modules by name, reply CAN ID and extended address
+//!   together: a module under another response ID or address is one removed and one added, not
+//!   changed.
 //! - The changes come in a fixed order whatever order the lists were in: ECUs by CAN ID (each
-//!   ECU's own changes together), then modules by name and CAN ID, DIDs and DTCs by their number.
+//!   ECU's own changes together), then modules by name, CAN ID and address, DIDs and DTCs by their
+//!   number.
 //! - An ECU or module on one side only is a single change; what it holds isn't listed.
 //! - A list that couldn't be read on one side ([`Change::Unreadable`]) is one change: comparing it
 //!   with a list that was read would report every entry as added or removed.
@@ -69,7 +71,7 @@ impl fmt::Display for DuplicateError {
 
 impl std::error::Error for DuplicateError {}
 
-/// A module, as results identify it: its name and the CAN ID it answers on.
+/// A module, as results identify it: its name, the CAN ID it answers on and its extended address.
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ModuleId {
@@ -78,6 +80,15 @@ pub struct ModuleId {
     /// The CAN ID it answers on.
     #[cfg_attr(feature = "serde", serde(with = "crate::json::can_id"))]
     pub response_id: u32,
+    /// Its ISO-TP extended address, if it shares that ID with other modules.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            skip_serializing_if = "Option::is_none",
+            with = "crate::json::optional_byte"
+        )
+    )]
+    pub address: Option<u8>,
 }
 
 impl From<&UdsModule> for ModuleId {
@@ -85,13 +96,18 @@ impl From<&UdsModule> for ModuleId {
         Self {
             name: module.name.clone(),
             response_id: module.response_id,
+            address: module.address,
         }
     }
 }
 
 impl fmt::Display for ModuleId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} (0x{})", Plain(&self.name), CanId(self.response_id))
+        write!(f, "{} (0x{}", Plain(&self.name), CanId(self.response_id))?;
+        if let Some(address) = self.address {
+            write!(f, "/{address:02X}")?;
+        }
+        f.write_str(")")
     }
 }
 
@@ -1103,16 +1119,17 @@ fn calibration(out: &mut Vec<Change>, source: u32, old: &Calibration, new: &Cali
     );
 }
 
-fn module_id(name: &str, response_id: u32) -> ModuleId {
+fn module_id(name: &str, response_id: u32, address: Option<u8>) -> ModuleId {
     ModuleId {
         name: name.to_owned(),
         response_id,
+        address,
     }
 }
 
 fn fingerprint_unique(fingerprint: &Fingerprint) -> Result<(), String> {
     unique_ecus(&fingerprint.ecus, |ecu| ecu.source)?;
-    let id = |module: &Identification| module_id(&module.name, module.response_id);
+    let id = |module: &Identification| module_id(&module.name, module.response_id, module.address);
     unique_modules(&fingerprint.modules, id)?;
     fingerprint
         .modules
@@ -1143,7 +1160,7 @@ pub fn diff_fingerprint(
         &mut out,
         &old.modules,
         &new.modules,
-        |module| module_id(&module.name, module.response_id),
+        |module| module_id(&module.name, module.response_id, module.address),
         identification,
     );
     Ok(out)
@@ -1392,7 +1409,7 @@ fn obd_ecu_unique(ecu: &ObdEcu) -> Result<(), String> {
 fn scan_unique(scan: &Scan) -> Result<(), String> {
     unique_ecus(&scan.ecus, |ecu| ecu.source)?;
     scan.ecus.iter().try_for_each(obd_ecu_unique)?;
-    let id = |module: &ModuleScan| module_id(&module.name, module.response_id);
+    let id = |module: &ModuleScan| module_id(&module.name, module.response_id, module.address);
     unique_modules(&scan.modules, id)?;
     scan.modules.iter().try_for_each(|module| {
         unique_dids(&module.dids, &id(module))?;
@@ -1425,7 +1442,7 @@ pub fn diff_scan(old: &Scan, new: &Scan) -> Result<Vec<Change>, DuplicateError> 
         &mut out,
         &old.modules,
         &new.modules,
-        |module| module_id(&module.name, module.response_id),
+        |module| module_id(&module.name, module.response_id, module.address),
         module_scan,
     );
     Ok(out)

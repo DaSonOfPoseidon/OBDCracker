@@ -63,7 +63,7 @@ what the descriptor positions mean is Audi's, so a pattern would be a guess.
 | `vag_address` | The VAG diagnostic address (`01` engine, `19` gateway), on VAG cars only. Unique. |
 | `request_id`, `response_id` | The 11-bit CAN IDs requests go to and the module answers on. Both in 0x700..=0x7FF and not the OBD-II broadcast 0x7DF. A CAN ID may be shared only by modules that each have an `extended_address`, all different. |
 | `protocol` | `uds` (ISO 14229 on ISO-TP), `kwp2000` (ISO 14230 on ISO-TP) or `tp20` (VW TP2.0 transport with KWP2000). Nothing reads a `kwp2000` module yet; a `tp20` module can be read through `tp20::ChannelSession` (#142), but scan doesn't read the profile's `tp20` modules yet (#170). The simulator only simulates `uds` modules from a fixture. |
-| `extended_address` | The sub-address byte for ISO-TP extended addressing, if the module uses it. |
+| `extended_address` | The sub-address byte for ISO-TP extended addressing, if the module uses it. 0x01 to 0x07 and 0x10 to 0x1F are refused ([why](safety.md#addressing)). A policy narrowed to the profile reaches the module only with this byte. The raw CAN backends, the simulator and the [ELM327/STN driver](elm327.md#sub-addressed-modules) can send to it, and the [commands read it](usage.md#modules-behind-an-extended-address). [`scan --discover-extended`](usage.md#--discover-extended) looks behind a shared ID for those a profile doesn't list ([`[discovery_extended]`](#discovery-ranges)). |
 | `[[module.did]]` | The data identifiers the module can read beyond the standard ones. |
 | `[[module.dtc]]` | The manufacturer's names for some of the module's DTCs ([below](#dtc-names)). |
 
@@ -145,7 +145,10 @@ Toyotas):
 - No request goes to a reply ID, since it would look like that module's reply to everything listening. The range is
   walked in order, and an ID that a candidate before it is answered on isn't asked. With an offset of 8, 0x700 to 0x7F7
   asks 0x700 to 0x707, 0x710 to 0x717 and so on, so start the range on a request ID. Any other ID in the range that is a
-  listed module's reply ID is an error.
+  listed module's reply ID is an error, unless that module has an `extended_address`.
+- An ID that a listed module with an `extended_address` or `[discovery_extended]` uses, as request or reply, is left
+  out of `Profile::candidates` and `Profile::wide_candidates`: no request without the address byte goes to it or is
+  answered on it.
 - A candidate whose reply ID is a listed module's request ID is left out of `Profile::candidates`, by design: it is a
   module found past the range, then listed.
 - A candidate whose reply ID would be 0x7DF, the OBD-II broadcast, is left out too (0x7D7 with an offset of 8), without
@@ -153,8 +156,8 @@ Toyotas):
 - `wide_last_request_id` (optional) ends a second, wider pass. It starts right after `last_request_id`, with the same
   reply offset, and must lie within the first pass's reply IDs (the only IDs the first pass can show no module answers
   on), up to 0x7FF. It can't follow a range with some of its own reply IDs in it, as on Toyotas. The wide pass skips any
-  OBD-II ID (0x7DF..=0x7EF) and any ID a known module (listed, or found by the first pass) uses, except a candidate that
-  is exactly a known module's request and reply pair. A module that exists and stayed silent in the first pass may still
+  OBD-II ID (0x7DF..=0x7EF), the `[discovery_extended]` IDs and any ID a known module (listed, or found by the first
+  pass) uses, except a candidate that is exactly a known module's request and reply pair. A module that exists and stayed silent in the first pass may still
   own one of its IDs, so the wide pass can send on that module's reply ID. It is opt-in: a stray read there is a frame
   no module receives, since modules only send on their reply IDs.
 - Before the wide pass, `Profile::recheck_candidates` looks again, more patiently, at first-pass candidates that
@@ -164,6 +167,29 @@ Toyotas):
 `[discovery_29bit]` is the same with `first_request_id`, `last_request_id` and `reply_offset` as 29-bit IDs (on VAG
 cars, requests on 0x17FC00xx and replies on 0x17FE00xx: offset 0x20000). Every ID must be above 0x7FF, every candidate
 a 29-bit pair the safety policy accepts, and the range at most 256 IDs (one byte of address, as VAG's scheme has).
+
+`[discovery_extended]` says where to look behind a CAN ID that several modules share, told apart by their extended
+address, as Toyota's `0x750`:
+
+```toml
+[discovery_extended]
+request_id = 0x750
+reply_id = 0x758
+first_address = 0x08
+last_address = 0xFF
+```
+
+All four keys are required. `Profile::candidates_extended` is the pair with each address from `first_address` to
+`last_address`, in order, leaving out every address the safety policy refuses
+([0x01 to 0x07 and 0x10 to 0x1F](safety.md#addressing)), so a range may span them. Only `Profile::narrow_with` those
+candidates allows them: `narrow` and `narrow_for_discovery` don't. Validation refuses:
+
+- a `first_address` after `last_address`, or one over 0xFF;
+- a range with no address the policy allows;
+- a pair the policy refuses (`Policy::narrowed_to`), such as 29-bit IDs, 0x7DF or one ID both ways;
+- either ID used by a module without an `extended_address`;
+- a module with an `extended_address` that uses either ID the other way round (its `request_id` as this `reply_id`, or
+  its `response_id` as this `request_id`), or this `request_id` with another reply ID.
 
 `[discovery_tp20]` is `modules`, the modules to try in order, at least one:
 
@@ -223,10 +249,16 @@ from an audit log. A draft is a starting point to review: it holds only what tha
 
 - **A reply counts only if it answers the last request** logged before it. Flow control frames aren't requests, and
   `7F <service> 78` (response pending) keeps the request open.
-- **Modules** are the request and reply IDs that answered a UDS read (`22` or `19`). Left out, with a note: an ID used
-  by more than one such pairing (in either role), an ID outside 0x700..0x7FF or 0x7DF, a module that answered only
-  OBD-II, and 29-bit and TP2.0 frames. `7E0` is named `engine` and `7E1` `transmission`, which `fingerprint` looks up;
-  the others are `module XXX` by request ID.
+- **Modules** are the request and reply IDs, with the extended address where there is one, that answered a UDS read
+  (`22` or `19`) from that address. Left out, with a note: an ID used by more than one such pairing (in either role), an
+  ID outside 0x700..0x7FF or 0x7DF, a module that answered only OBD-II, and 29-bit and TP2.0 frames. `7E0` is named
+  `engine` and `7E1` `transmission`, which `fingerprint` looks up; the others are `module XXX` by request ID, and
+  `module XXX/AA` behind the extended address `AA`.
+- **Extended addresses:** pairings that each have one may share a request and reply ID, or a reply ID, if their
+  addresses differ. They are left out if their addresses match, if one's request ID is the other's reply ID, or if one
+  request ID has two reply IDs. A pairing without an address is left out if any request or reply with one used its
+  request or reply ID, so it isn't taken for a module behind it. Requests to an address the policy refuses
+  ([0x01 to 0x07 and 0x10 to 0x1F](safety.md#addressing)) are skipped, with a note.
 - **Protocol:** `uds` when a `22` or `19` got a positive reply or a refusal other than `11` (service not supported).
   `kwp2000` when `11` is all they got, which a comment marks unconfirmed.
 - **DIDs** are those read one at a time and answered. A read of several DIDs shows the module speaks UDS but gives no
@@ -237,14 +269,13 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   left out with a note.
 - **Extended session:** a DID read only while its module may have been in it (after `10 03`, until `50 01` or
   10 s in which it heard and sent nothing) is left out with a note, and no draft says `session = "extended"`. Add it
-  by hand once it is known.
+  by hand once it is known. A broadcast (7DF) counts for no module with an extended address, which doesn't hear it.
 - **VIN:** `[vin]` gets the manufacturer code alone, with no years or descriptor pattern, and a comment shows the rest
   masked. A log with two different VINs is refused. A VIN read in a request for several DIDs isn't seen.
   A malformed VIN is ignored with a note; 17 of one filler byte, which means no VIN is stored, lists the DID.
 - **No values:** no serial number, coding or other data from the car is in the draft. Names come from ISO 14229-1, else
   `DID XXXX`.
-- **Not drafted:** discovery ranges, the gateway list, VAG addresses, extended addresses, DTC names and extended data
-  layouts.
+- **Not drafted:** discovery ranges, the gateway list, VAG addresses, DTC names and extended data layouts.
 
 ## Importing an OBDb signalset
 
@@ -271,7 +302,7 @@ credits it, and none of it is in this repo.
   `tst` that isn't their `eax`.
 - **Shared IDs:** modules with their own `eax` may share a reply ID, and a request ID if they share the reply ID too.
   A module without `eax` that shares an ID with one that has it is left out; of any other two that can't share an ID,
-  both are.
+  both are. One whose `eax` the policy refuses (01 to 07, 10 to 1F) is left out, and a module without `eax` on its IDs still is.
 - **Protocol:** `uds` with any `22` command, `kwp2000` with only `21` (a comment says so). A module with only `01` is
   left out. `21` identifiers and `01` PIDs aren't listed, only counted in a note.
 - **DIDs**, from `22`: `text` where ISO 14229-1 says so, else `hex`. No `length`, since the signals give only a minimum,
@@ -285,8 +316,8 @@ credits it, and none of it is in this repo.
   request ID, with the extended address after it where there is one (`module 750 2A`).
 - **Not drafted:** discovery ranges, `[vin]`, the gateway list, VAG addresses, DTC names and extended data layouts.
 
-No command reads a module with an extended address (#112) or a `kwp2000` one yet: `scan` skips both, and `fingerprint`
-refuses a profile whose `engine` or `transmission` is one. An engine or transmission listed as `kwp2000` may still
+No command reads a `kwp2000` module yet: `scan` skips it, and `fingerprint` refuses a profile whose
+`engine` or `transmission` is one. An engine or transmission listed as `kwp2000` may still
 answer UDS identification reads; change its `protocol` to `uds` to try it.
 
 ## Narrowing the policy

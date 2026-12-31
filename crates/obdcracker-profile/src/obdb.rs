@@ -119,6 +119,7 @@ pub fn from_obdb_signalset(json: &[u8], model_year: u16, bitrate: u32) -> Result
             discovery: None,
             discovery_29bit: None,
             discovery_tp20: None,
+            discovery_extended: None,
             vin: None,
             gateway_list: None,
             extended_data: Vec::new(),
@@ -575,7 +576,11 @@ fn candidates(commands: Vec<Command>, notes: &mut Vec<String>) -> Vec<Candidate>
             }
         };
         // The safety policy says which pairs a profile may address.
-        let ids = ModuleIds { request, reply };
+        let ids = ModuleIds {
+            request,
+            reply,
+            address: None,
+        };
         if request > LAST_11_BIT
             || reply > LAST_11_BIT
             || Policy::read_only().narrowed_to(&[ids]).is_err()
@@ -621,8 +626,9 @@ impl Candidate {
     }
 }
 
-// The candidates that can share a profile. A plain one gives way to sub-addressed ones on its IDs;
-// of any other two that clash, both go, since the file doesn't say which is right.
+// The candidates that can share a profile. A plain one gives way to sub-addressed ones on its IDs,
+// and one whose extended address the policy refuses goes; of any other two that clash, both go,
+// since the file doesn't say which is right.
 fn without_clashes(candidates: Vec<Candidate>, notes: &mut Vec<String>) -> Vec<Candidate> {
     let (plain, extended): (Vec<_>, Vec<_>) = candidates
         .into_iter()
@@ -639,7 +645,23 @@ fn without_clashes(candidates: Vec<Candidate>, notes: &mut Vec<String>) -> Vec<C
             None => rest.push(candidate),
         }
     }
-    rest.extend(extended);
+    // Dropped only now: a refused one still says its IDs are shared.
+    for candidate in extended {
+        let ids = ModuleIds {
+            request: candidate.request,
+            reply: candidate.reply,
+            address: candidate.extended_address,
+        };
+        if Policy::read_only().narrowed_to(&[ids]).is_err() {
+            notes.push(format!(
+                "left out module {}: the safety policy refuses its extended address, which a \
+                 module with normal addressing would read as a frame length",
+                candidate.address()
+            ));
+        } else {
+            rest.push(candidate);
+        }
+    }
     rest.sort_by_key(|c| (c.request, c.extended_address));
 
     let clashing: Vec<Option<String>> = rest

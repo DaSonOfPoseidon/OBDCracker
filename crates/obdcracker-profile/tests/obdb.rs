@@ -847,3 +847,31 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn an_extended_address_the_policy_refuses_is_left_out_with_a_note() {
+    let spare = read("720", "728", "0001");
+    for address in ["01", "07", "10", "1F"] {
+        let draft = drafted(&[ext("750", "758", address, "0001"), spare.clone()]);
+        assert_eq!(names(&draft), ["module 720"], "{address}");
+        noted(&draft, &[&format!("750 {address}"), "refuses"]);
+    }
+    for address in ["00", "08", "0F", "20"] {
+        let draft = drafted(&[ext("750", "758", address, "0001")]);
+        assert_eq!(names(&draft), [format!("module 750 {address}")]);
+    }
+    // The ID is still a shared one: a plain module on it gives way.
+    let draft = drafted(&[
+        read("750", "758", "0001"),
+        ext("750", "758", "05", "0001"),
+        spare.clone(),
+    ]);
+    assert_eq!(names(&draft), ["module 720"]);
+    noted(&draft, &["750", "extended address"]);
+    // A refused module takes no other down with it.
+    let draft = drafted(&[
+        ext("750", "759", "05", "0001"),
+        ext("750", "758", "2A", "0001"),
+    ]);
+    assert_eq!(names(&draft), ["module 750 2A"]);
+}

@@ -67,6 +67,7 @@ fn transmission() -> UdsModule {
         name: "transmission".into(),
         request_id: 0x7E1,
         response_id: 0x7E9,
+        address: None,
     }
 }
 
@@ -194,6 +195,7 @@ fn the_policy_decides_and_nothing_is_sent_when_it_refuses() {
         .narrowed_to(&[ModuleIds {
             request: 0x710,
             reply: 0x77A,
+            address: None,
         }])
         .unwrap();
     let mut car = Car::saying(&reply());
@@ -206,6 +208,7 @@ fn the_policy_decides_and_nothing_is_sent_when_it_refuses() {
         name: "all".into(),
         request_id: 0x7DF,
         response_id: 0x7E8,
+        address: None,
     };
     let got = read_dids(
         &mut car,

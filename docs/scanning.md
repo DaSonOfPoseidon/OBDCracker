@@ -10,7 +10,9 @@ OBD-II emissions ECUs are found by broadcast: the mode 01 bitmap chain (PID 00, 
 a bitmap advertises, mode 09 PIDs 00 and 0A and modes 03, 07 and 0A go to the functional address, and every CAN ID that
 answers is an ECU. The freeze frame (mode 02, frame 0) and the mode 06 monitor-ID bitmaps are then broadcast too, and their
 replies kept only for the ECUs found so far (none known, none sent). The policy approves every mode 01 PID up front, but one no bitmap lists is never sent. Other modules are
-not discovered by `scan`; the caller gives it the modules to read (from a vehicle profile).
+not discovered by `scan`; the caller gives it the modules to read (from a vehicle profile). `discover` looks for them
+with one `22 F1 87` to each candidate request ID, or to each extended address behind a shared one
+(`Profile::candidates_extended`), where only a reply from that address counts.
 
 Mode 09 PIDs 0A (04 and 06 in `fingerprint`, 02 in `read_vin`) and modes 03, 07 and 0A can have long, multi-frame replies. Where the transport
 says broadcasts can overflow (`Transport::broadcasts_can_overflow`: the ELM driver on every plain ELM327, and on an STN
@@ -50,7 +52,8 @@ takes its first extra entry's length and session, and its format unless ISO 1422
 F190 must be a VIN or the placeholder for none.
 
 DIDs with a known length are read up to three in one `22` request (7 bytes, one CAN frame, which every adapter driver
-can send; an adapter that echoes as it reads could take more, but a scan doesn't use that yet), and as many as fit in `MAX_REPLY` (4095 bytes, the most a short ISO-TP first frame declares) of reply. A multi-DID reply doesn't say where each value
+can send; an adapter that echoes as it reads could take more, but a scan doesn't use that yet), and as many as fit in `MAX_REPLY` (4095 bytes, the most a short ISO-TP first frame declares) of reply. A module with an extended address is
+asked for at most two a request: its address byte leaves 6 bytes in a frame, and an ELM327 sends it no longer one. A multi-DID reply doesn't say where each value
 ends, so the layout comes from the profile's lengths. The module may leave out DIDs it doesn't support, but those it
 sends must come in the order asked, each at its length, with nothing left over; anything else is malformed.
 

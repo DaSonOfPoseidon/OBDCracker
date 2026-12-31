@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use obdcracker_safety::Approved;
-use obdcracker_safety::{ApprovedFlowControl, FeedOutcome, Policy, Protocol, ReplyWindow, Target};
+use obdcracker_safety::{
+    ApprovedFlowControl, FeedOutcome, ModuleIds, Policy, Protocol, ReplyWindow, Target,
+};
 use obdcracker_transport::{
     Audited, Error, LinkEvent, Mock, Response, Transport, log_events, log_failure,
 };
@@ -495,6 +497,52 @@ fn flow_control_is_on_disk_before_it_is_sent() {
             .nth(1)
             .unwrap()
             .contains(r#""dir":"rx","id":"7E8""#),
+        "{audit}"
+    );
+}
+
+// The token for the first frame of the module at 0x2A behind 0x750.
+fn sub_addressed_flow_control() -> ApprovedFlowControl {
+    let request = Policy::read_only()
+        .narrowed_to(&[ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: Some(0x2A),
+        }])
+        .unwrap()
+        .approve(
+            Protocol::Uds,
+            Target::physical_extended(0x750, 0x2A),
+            &[0x22, 0xF1, 0x87],
+        )
+        .unwrap();
+    let first = [0x2A, 0x10, 0x14, 0x62, 0xF1, 0x87, 1, 2];
+    match ReplyWindow::open(&request).unwrap().feed(0x758, &first) {
+        Ok(FeedOutcome::SendFlowControl(token)) => token,
+        other => panic!("expected a token, got {other:?}"),
+    }
+}
+
+// As on the request's line, the address has its own key, so the payload doesn't hold it too.
+#[test]
+fn a_sub_addressed_flow_control_line_holds_its_address_once() {
+    let log = temp_log("fc-address");
+    let sent = Sent::default();
+    let transport = SendsFlowControl {
+        log: log.clone(),
+        tokens: vec![sub_addressed_flow_control()],
+        at_send: AtSend::default(),
+        sent: Rc::clone(&sent),
+    };
+    let mut audited = Audited::open(&log, transport, "mock").unwrap();
+    audited.recv(Duration::from_millis(10)).unwrap();
+
+    assert_eq!(*sent.borrow(), [(0x750, vec![0x2A, 0x30, 0x00, 0x00])]);
+    let audit = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        audit.lines().next().unwrap().ends_with(
+            r#""dir":"tx","id":"750","address":"2A","payload":"30 00 00","link":"mock"}"#
+        ),
         "{audit}"
     );
 }

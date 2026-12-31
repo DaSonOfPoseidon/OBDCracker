@@ -715,11 +715,14 @@ fn any_line() -> impl Strategy<Value = String> {
         "7F 22 31",
         "7F 22 78",
     ]);
-    (any::<bool>(), id, payload).prop_map(|(sent, id, payload)| {
-        if sent {
-            tx(id, payload)
-        } else {
-            rx(id, payload)
+    // Most lines are plain, so plain and sub-addressed modules meet on the same IDs.
+    let address = prop::option::weighted(0.3, prop::sample::select(vec!["2A", "40", "04"]));
+    (any::<bool>(), id, address, payload).prop_map(|(sent, id, address, payload)| {
+        let dir = if sent { "tx" } else { "rx" };
+        match address {
+            Some(address) => addressed(dir, id, address, payload),
+            None if sent => tx(id, payload),
+            None => rx(id, payload),
         }
     })
 }
@@ -737,4 +740,221 @@ proptest! {
             Err(e) => prop_assert_eq!(e, DraftError::NoRequests),
         }
     }
+}
+
+fn addressed(dir: &str, id: &str, address: &str, payload: &str) -> String {
+    line(&format!(
+        r#""dir":"{dir}","id":"{id}","address":"{address}","payload":"{payload}""#
+    ))
+}
+
+// A single DID's read of a module behind an extended address, and its positive reply.
+fn sub_read(request: &str, reply: &str, address: &str, did: u16, data: &[u8]) -> [String; 2] {
+    let did = hex(&did.to_be_bytes());
+    [
+        addressed("tx", request, address, &format!("22 {did}")),
+        addressed("rx", reply, address, &format!("62 {did} {}", hex(data))),
+    ]
+}
+
+fn modules_of(draft: &Draft) -> Vec<(&str, u32, u32, Option<u8>)> {
+    draft
+        .profile
+        .modules
+        .iter()
+        .map(|m| {
+            let name = m.name.as_str();
+            (name, m.request_id, m.response_id, m.extended_address)
+        })
+        .collect()
+}
+
+#[test]
+fn a_sub_addressed_module_is_drafted_by_its_address() {
+    let mut lines = read("7E0", "7E8", 0xF187, b"A").to_vec();
+    lines.extend(sub_read("750", "758", "40", 0x0101, &[1, 2]));
+    lines.extend(sub_read("750", "758", "2A", 0x0101, b"AB"));
+    lines.extend([
+        // A plain reply to an addressed request answers nothing.
+        addressed("tx", "710", "40", "22 F1 87"),
+        rx("77A", "62 F1 87 41"),
+    ]);
+    let draft = drafted(&lines);
+    assert_eq!(
+        modules_of(&draft),
+        [
+            ("module 750/2A", 0x750, 0x758, Some(0x2A)),
+            ("module 750/40", 0x750, 0x758, Some(0x40)),
+            ("engine", 0x7E0, 0x7E8, None),
+        ],
+        "{}",
+        notes(&draft)
+    );
+    let [radar, camera, _] = &draft.profile.modules[..] else {
+        panic!("{draft:?}");
+    };
+    assert_eq!(did(radar, 0x0101).decode, Decode::Text);
+    assert_eq!(did(camera, 0x0101).decode, Decode::Hex);
+    assert_eq!(did(camera, 0x0101).length, Some(2));
+    let text = draft.to_toml().unwrap();
+    assert_eq!(Profile::from_toml(&text).unwrap(), draft.profile);
+}
+
+#[test]
+fn a_sub_addressed_reply_answers_only_its_own_address() {
+    let draft = drafted(&[
+        addressed("tx", "750", "2A", "22 F1 87"),
+        addressed("rx", "758", "40", "62 F1 87 41"),
+        rx("758", "62 F1 87 41"),
+    ]);
+    assert_eq!(modules_of(&draft), [], "{draft:?}");
+}
+
+#[test]
+fn modules_behind_one_id_keep_their_own_sessions() {
+    let mut lines = vec![
+        addressed("tx", "750", "2A", "10 03"),
+        addressed("rx", "758", "2A", "50 03"),
+    ];
+    lines.extend(sub_read("750", "758", "2A", 0x0101, &[1]));
+    lines.extend(sub_read("750", "758", "40", 0x0102, &[2]));
+    let draft = drafted(&lines);
+    let [radar, camera] = &draft.profile.modules[..] else {
+        panic!("{draft:?}");
+    };
+    assert!(radar.dids.is_empty(), "{radar:?}");
+    assert_eq!(did(camera, 0x0102).length, Some(1));
+    assert!(
+        notes(&draft).contains("750/2A: left out DID 0101"),
+        "{}",
+        notes(&draft)
+    );
+}
+
+// A broadcast's frames don't start with the module's address byte, so it doesn't hear them.
+#[test]
+fn a_broadcast_keeps_no_sub_addressed_session_open() {
+    let mut lines = vec![
+        addressed("tx", "750", "2A", "10 03"),
+        addressed("rx", "758", "2A", "50 03"),
+    ];
+    lines.extend((1..=6).map(|n| at(n * 9_000, &tx("7DF", "01 00"))));
+    lines.extend(sub_read("750", "758", "2A", 0x0101, &[1]).map(|line| at(60_000, &line)));
+    let draft = drafted(&lines);
+    assert_eq!(
+        did(only_module(&draft), 0x0101).length,
+        Some(1),
+        "{}",
+        notes(&draft)
+    );
+}
+
+#[test]
+fn an_extended_address_the_policy_refuses_is_a_note_not_a_module() {
+    for address in ["01", "07", "10", "1F"] {
+        let mut lines = sub_read("750", "758", address, 0x0101, &[1]).to_vec();
+        lines.extend(sub_read("750", "758", address, 0x0102, &[1]));
+        lines.extend(sub_read("750", "758", "2A", 0x0101, &[1]));
+        let draft = drafted(&lines);
+        assert_eq!(
+            modules_of(&draft),
+            [("module 750/2A", 0x750, 0x758, Some(0x2A))]
+        );
+        let refused: Vec<_> = draft
+            .notes
+            .iter()
+            .filter(|note| note.contains(&format!("750/{address}")))
+            .collect();
+        assert_eq!(refused.len(), 1, "{}", notes(&draft));
+        assert!(refused[0].contains("refuses"), "{}", refused[0]);
+    }
+}
+
+#[test]
+fn sub_addressed_modules_that_cant_be_told_apart_are_left_out() {
+    let cases: [[(&str, &str, &str); 2]; 4] = [
+        // One address and request ID with two reply IDs.
+        [("750", "758", "2A"), ("750", "759", "2A")],
+        // One address and reply ID with two request IDs.
+        [("750", "758", "2A"), ("751", "758", "2A")],
+        // One request ID with two reply IDs, at different addresses.
+        [("750", "758", "2A"), ("750", "759", "40")],
+        // An ID that asks one module and is answered on by another.
+        [("750", "758", "2A"), ("758", "760", "40")],
+    ];
+    for case in cases {
+        let lines: Vec<String> = case
+            .iter()
+            .flat_map(|&(request, reply, address)| sub_read(request, reply, address, 0x0101, b"A"))
+            .collect();
+        let draft = drafted(&lines);
+        assert_eq!(modules_of(&draft), [], "{case:?}");
+        assert!(
+            notes(&draft).contains("another pairing"),
+            "{}",
+            notes(&draft)
+        );
+    }
+    let draft = drafted(&sub_read("750", "750", "2A", 0x0101, b"A"));
+    assert_eq!(modules_of(&draft), []);
+    // Another request ID answered on the same reply ID, at another address, is another module.
+    let mut lines = sub_read("750", "758", "2A", 0x0101, b"A").to_vec();
+    lines.extend(sub_read("751", "758", "40", 0x0101, b"A"));
+    let draft = drafted(&lines);
+    assert_eq!(
+        modules_of(&draft),
+        [
+            ("module 750/2A", 0x750, 0x758, Some(0x2A)),
+            ("module 751/40", 0x751, 0x758, Some(0x40)),
+        ]
+    );
+}
+
+// The flow control a raw-CAN backend logs for a sub-addressed module's long reply is no request
+// of its own.
+#[test]
+fn a_sub_addressed_flow_control_line_adds_nothing_to_a_draft() {
+    let request = addressed("tx", "750", "2A", "22 F1 87");
+    let flow_control = addressed("tx", "750", "2A", "30 00 00");
+    let reply = addressed("rx", "758", "2A", "62 F1 87 41");
+    let with = drafted(&[request.clone(), flow_control, reply.clone()]);
+    let without = drafted(&[request, reply]);
+    assert_eq!(with, without);
+    assert_eq!(ids(&with), [(0x750, 0x758)]);
+}
+
+#[test]
+fn a_plain_module_on_a_sub_addressed_ones_ids_is_left_out() {
+    let request = addressed("tx", "750", "2A", "22 F1 87");
+    let reply = addressed("rx", "758", "2A", "62 F1 87 41");
+    // The plain pairing shares the request ID, the reply ID, or is only answered from an address.
+    for plain in [
+        read("750", "758", 0xF187, b"A").to_vec(),
+        read("750", "759", 0xF187, b"A").to_vec(),
+        read("751", "758", 0xF187, b"A").to_vec(),
+        read("758", "760", 0xF187, b"A").to_vec(),
+    ] {
+        let mut lines = vec![request.clone(), reply.clone()];
+        lines.extend(plain);
+        let draft = drafted(&lines);
+        assert_eq!(ids(&draft), [], "{draft:?}");
+        assert!(
+            notes(&draft).contains("extended address"),
+            "{}",
+            notes(&draft)
+        );
+    }
+    // A reply with an address answers no plain request, and its ID is taken.
+    let draft = drafted(&[
+        tx("750", "22 F1 87"),
+        reply.clone(),
+        rx("758", "62 F1 87 41"),
+    ]);
+    assert_eq!(ids(&draft), [], "{draft:?}");
+}
+
+#[test]
+fn an_unanswered_sub_addressed_request_drafts_no_module() {
+    let draft = drafted(&[addressed("tx", "750", "2A", "22 F1 87")]);
+    assert_eq!(ids(&draft), []);
 }

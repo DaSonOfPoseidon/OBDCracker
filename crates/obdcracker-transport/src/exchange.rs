@@ -56,7 +56,9 @@ impl Default for Timing {
 /// (`7F <service> 78`), within P2 of the request. A module that sent response-pending has P2*
 /// from its latest one to answer. A module that has answered, or let its P2* run out, is done.
 /// Replies that break these rules are dropped, and so are replies from CAN IDs that `expect`
-/// doesn't accept and replies that don't answer this request (see [`response::answers`], or
+/// doesn't accept, replies whose extended address isn't the request's
+/// ([`Response::address`], `None` for both on a plain module) and replies that don't answer this
+/// request (see [`response::answers`], or
 /// [`response::kwp2000_answers`] for a KWP2000 request, [`tp20::answers`] for a TP2.0 channel
 /// frame), such as a late reply to an earlier one. (An [`crate::Audited`] transport still logs them all.)
 ///
@@ -104,7 +106,8 @@ pub fn exchange<T: Transport + ?Sized>(
             Err(Error::Timeout) => break,
             Err(e) => return Err(e),
         };
-        if !expect.accepts(reply.source) {
+        // Modules that share an ID are told apart by the reply's address byte.
+        if !expect.accepts(reply.source) || reply.address != request.target().extended_address() {
             continue;
         }
         // After response-pending, even a suppressed UDS request gets its positive reply.

@@ -82,6 +82,7 @@ pub struct Ecu {
     pub(crate) name: String,
     pub(crate) request_id: u32,
     pub(crate) response_id: u32,
+    pub(crate) address: Option<u8>,
     pub(crate) obd: Option<Obd>,
     pub(crate) dids: Vec<Did>,
     pub(crate) dtc: DtcService,

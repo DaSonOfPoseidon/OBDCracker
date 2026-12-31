@@ -1,5 +1,6 @@
-//! Looking for modules a vehicle profile doesn't list: each candidate request ID gets one read of
-//! its spare part number (UDS `22 F187`), and whatever answers, a refusal included, is there.
+//! Looking for modules a vehicle profile doesn't list: each candidate request ID, or extended
+//! address behind one, gets one read of its spare part number (UDS `22 F187`), and whatever
+//! answers, a refusal included, is there.
 
 use obdcracker_core::uds::{self, did};
 use obdcracker_safety::{ModuleIds, Policy, Protocol, Rejection, Target};
@@ -17,6 +18,8 @@ pub struct Found {
     pub request_id: u32,
     /// The CAN ID it answered on.
     pub response_id: u32,
+    /// The extended address it was asked at, if it is one of several behind that CAN ID.
+    pub address: Option<u8>,
     /// Its spare part number (F187), or the refusal it answered with.
     pub part_number: Result<DidValue, ReadError>,
 }
@@ -122,10 +125,12 @@ pub fn discover_with<T: Transport + ?Sized>(
 
 /// Reads the spare part number from each candidate, in order, and returns those that answered.
 ///
-/// `policy` must be narrowed to the candidates (as `Profile::narrow_for_discovery` does), so
-/// each request goes only to a candidate's request ID and carries its reply ID, which the
-/// adapter then listens for alone. Every request is approved before the first is sent: a
-/// candidate the policy refuses, or gives another reply ID, stops discovery with nothing sent.
+/// `policy` must be narrowed to the candidates (as `Profile::narrow_for_discovery` does, or
+/// `Profile::narrow_with` for `Profile::candidates_extended`), so each request goes only to a
+/// candidate's request ID and address and carries its reply ID, which the adapter then listens
+/// for alone. A candidate with an extended address counts only a reply from that address. Every
+/// request is approved before the first is sent: a candidate the policy refuses, or gives another
+/// reply ID, stops discovery with nothing sent.
 /// A timeout only means nothing is there; an adapter error stops discovery.
 pub fn discover<T: Transport + ?Sized>(
     transport: &mut T,
@@ -147,10 +152,14 @@ fn discover_watching<T: Transport + ?Sized>(
     let requests = candidates
         .iter()
         .map(|candidate| {
+            let target = candidate.address.map_or_else(
+                || Target::physical(candidate.request),
+                |address| Target::physical_extended(candidate.request, address),
+            );
             let request = policy
                 .approve(
                     Protocol::Uds,
-                    Target::physical(candidate.request),
+                    target,
                     &uds::read_did(did::SPARE_PART_NUMBER),
                 )
                 .map_err(FingerprintError::Rejected)?;
@@ -175,6 +184,7 @@ fn discover_watching<T: Transport + ?Sized>(
             found.push(Found {
                 request_id: candidate.request,
                 response_id: candidate.reply,
+                address: candidate.address,
                 part_number,
             });
         }

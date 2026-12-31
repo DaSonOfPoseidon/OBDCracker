@@ -2,9 +2,9 @@
 
 use obdcracker_profile::draft::Draft;
 use obdcracker_profile::{
-    Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryTp20, DtcDef, ExtendedRecord,
-    FieldDecode, GatewayList, Module, Profile, ProfileError, Protocol, RecordField, Tp20Module,
-    VinRule,
+    Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryExtended, DiscoveryTp20, DtcDef,
+    ExtendedRecord, FieldDecode, GatewayList, Module, Profile, ProfileError, Protocol, RecordField,
+    Tp20Module, VinRule,
 };
 use proptest::prelude::*;
 
@@ -25,6 +25,7 @@ fn profile(name: &str, modules: Vec<Module>) -> Profile {
         discovery: None,
         discovery_29bit: None,
         discovery_tp20: None,
+        discovery_extended: None,
         vin: None,
         gateway_list: None,
         extended_data: Vec::new(),
@@ -104,6 +105,12 @@ fn every_field_survives_the_round_trip() {
                 vag_address: 0x56,
             },
         ],
+    });
+    full.discovery_extended = Some(DiscoveryExtended {
+        request_id: 0x750,
+        reply_id: 0x758,
+        first_address: 0x08,
+        last_address: 0xFF,
     });
     full.vin = Some(VinRule {
         wmi: vec!["WAU".to_owned(), "1G1".to_owned()],

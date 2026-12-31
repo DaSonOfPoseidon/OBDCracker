@@ -161,6 +161,7 @@ fn sample_fingerprint() -> Fingerprint {
         modules: vec![Identification {
             name: "engine".to_owned(),
             response_id: 0x7E8,
+            address: None,
             dids: vec![
                 (0xF187, Ok(DidValue::Text("8K0907401F".to_owned()))),
                 (0xF191, Ok(DidValue::Bytes(vec![0x00, 0xFF]))),
@@ -262,6 +263,7 @@ fn sample_scan() -> Scan {
         modules: vec![ModuleScan {
             name: "transmission".to_owned(),
             response_id: 0x7E9,
+            address: None,
             dids: vec![(0xF191, Ok(DidValue::Text("0BK927156AM".to_owned())))],
             dtc_count: Ok(DtcCount {
                 availability: DtcStatus(0xFF),
@@ -620,11 +622,38 @@ fn adapter_info_and_modules_round_trip() {
         name: "gateway".to_owned(),
         request_id: 0x17FC_0010,
         response_id: 0x17FE_0010,
+        address: None,
     };
     round_trip(
         &module,
         Some(json!({"name": "gateway", "request_id": "17FC0010", "response_id": "17FE0010"})),
     );
+    let behind = UdsModule {
+        name: "radar".to_owned(),
+        request_id: 0x750,
+        response_id: 0x758,
+        address: Some(0x2A),
+    };
+    round_trip(
+        &behind,
+        Some(json!({"name": "radar", "request_id": "750", "response_id": "758", "address": "2A"})),
+    );
+    // The writer leaves a missing address out, and writes a byte as two upper-case digits.
+    for address in [
+        json!(null),
+        json!("2a"),
+        json!("+A"),
+        json!("2A0"),
+        json!(42),
+    ] {
+        let document = json!(
+            {"name": "radar", "request_id": "750", "response_id": "758", "address": address}
+        );
+        assert!(
+            serde_json::from_value::<UdsModule>(document).is_err(),
+            "{address}"
+        );
+    }
 }
 
 #[test]
@@ -636,6 +665,32 @@ fn a_response_keeps_what_equality_compares_and_drops_the_bus_time() {
         Some(json!({"source": "7E8", "payload": "49 02 01"})),
     );
     assert_eq!(document.as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn a_response_from_an_extended_address_keeps_it() {
+    for (address, text) in [(0x00, "00"), (0x2A, "2A"), (0xFF, "FF")] {
+        let reply = Response::new(0x758, vec![0x62, 0xF1]).with_address(Some(address));
+        round_trip(
+            &reply,
+            Some(json!({"source": "758", "payload": "62 F1", "address": text})),
+        );
+    }
+    for bad in [
+        json!("2a"),
+        json!("A"),
+        json!("+A"),
+        json!("02A"),
+        json!(""),
+        json!(42),
+        json!(null),
+    ] {
+        let document = json!({"source": "758", "payload": "62 F1", "address": bad});
+        assert!(
+            serde_json::from_value::<Response>(document).is_err(),
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -807,8 +862,11 @@ proptest! {
             0..6,
         ),
         id in any_can_id(),
+        address in any::<Option<u8>>(),
     ) {
-        round_trip(&Identification { name: "m".to_owned(), response_id: id, dids: entries }, None);
+        let identification =
+            Identification { name: "m".to_owned(), response_id: id, address, dids: entries };
+        round_trip(&identification, None);
     }
 
     #[test]

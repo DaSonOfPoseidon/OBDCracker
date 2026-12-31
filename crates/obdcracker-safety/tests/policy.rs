@@ -1,5 +1,6 @@
 //! The safety policy: allowlist cases and properties that must hold for any input.
 
+use obdcracker_core::isotp::{Addressing, FlowControl, FlowStatus, Frame, Segmenter, Step};
 use obdcracker_safety::{
     ModuleIds, NarrowingError, OpenTp20Channel, Policy, Protocol, Rejection, Target, Tier,
 };
@@ -73,6 +74,43 @@ fn approve_kwp2000(target: Target, payload: &[u8]) -> Result<Tier, Rejection> {
         .map(|approved| approved.tier())
 }
 
+const fn ids(request: u32, reply: u32) -> ModuleIds {
+    ModuleIds {
+        request,
+        reply,
+        address: None,
+    }
+}
+
+const fn sub(request: u32, reply: u32, address: u8) -> ModuleIds {
+    ModuleIds {
+        request,
+        reply,
+        address: Some(address),
+    }
+}
+
+// Toyota's body modules share 0x750/0x758, told apart by the extended address; the addresses are
+// opendbc's.
+fn behind(address: u8) -> Target {
+    Target::physical_extended(0x750, address)
+}
+
+fn toyota() -> Policy {
+    Policy::read_only()
+        .narrowed_to(&[
+            sub(0x750, 0x758, 0x2A),
+            sub(0x750, 0x758, 0x6D),
+            ids(0x7E0, 0x7E8),
+        ])
+        .unwrap()
+}
+
+// A plain module and a sub-addressed one, each with a policy that allows it.
+fn plain_and_sub_addressed() -> [(Policy, Target); 2] {
+    [(Policy::read_only(), ENGINE), (toyota(), behind(0x2A))]
+}
+
 #[test]
 fn approves_obd_reads_on_the_functional_address() {
     for payload in [
@@ -127,14 +165,22 @@ fn locks_clear_dtc_and_coding_in_read_only() {
         (&[0x2E, 0xF1, 0x98, 0x00], Tier::Coding),
         (&[0x27, 0x03], Tier::Coding),
     ] {
-        assert_eq!(approve(ENGINE, payload), Err(Rejection::Locked(tier)));
+        for (policy, target) in plain_and_sub_addressed() {
+            assert_eq!(
+                policy.approve(Protocol::Uds, target, payload),
+                Err(Rejection::Locked(tier)),
+                "{target:?}"
+            );
+        }
     }
     for &(payload, tier) in KWP2000_LOCKED {
-        assert_eq!(
-            approve_kwp2000(ENGINE, payload),
-            Err(Rejection::Locked(tier)),
-            "{payload:02X?}"
-        );
+        for (policy, target) in plain_and_sub_addressed() {
+            assert_eq!(
+                policy.approve(Protocol::Kwp2000, target, payload),
+                Err(Rejection::Locked(tier)),
+                "{payload:02X?} to {target:?}"
+            );
+        }
     }
 }
 
@@ -253,7 +299,12 @@ fn rejects_malformed_kwp2000_reads() {
         &[0x10], // no session
         &[0x10, 0x87, 0x00],
     ] {
-        assert!(approve_kwp2000(ENGINE, payload).is_err(), "{payload:02X?}");
+        for (policy, target) in plain_and_sub_addressed() {
+            assert!(
+                policy.approve(Protocol::Kwp2000, target, payload).is_err(),
+                "{payload:02X?} to {target:?}"
+            );
+        }
     }
 }
 
@@ -295,17 +346,29 @@ fn kwp2000_follows_the_same_target_rules() {
             Err(Rejection::WrongTarget),
             "{id:X}"
         );
+        assert_eq!(
+            approve_kwp2000(Target::physical_extended(id, 0x2A), &[0x1A, 0x9B]),
+            Err(Rejection::WrongTarget),
+            "{id:X}"
+        );
     }
 }
 
 #[test]
 fn bans_programming_session_and_every_flash_service() {
-    assert_eq!(approve(ENGINE, &[0x10, 0x02]), Err(Rejection::Banned));
-    assert_eq!(approve(ENGINE, &[0x10, 0x82]), Err(Rejection::Banned));
-    assert_eq!(
-        approve(ENGINE, &[0x34, 0x00, 0x44, 0, 0, 0, 0, 0, 0, 1, 0]),
-        Err(Rejection::Banned)
-    );
+    for (policy, target) in plain_and_sub_addressed() {
+        for payload in [
+            &[0x10, 0x02][..],
+            &[0x10, 0x82],
+            &[0x34, 0x00, 0x44, 0, 0, 0, 0, 0, 0, 1, 0],
+        ] {
+            assert_eq!(
+                policy.approve(Protocol::Uds, target, payload),
+                Err(Rejection::Banned),
+                "{payload:02X?} to {target:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -317,11 +380,13 @@ fn rejects_services_that_silence_or_drive_the_car() {
         &[0x08, 0x01],                   // OBD mode 08: control on-board component
         &[0x23, 0x12, 0x00, 0x10],       // ReadMemoryByAddress
     ] {
-        assert_eq!(
-            approve(ENGINE, payload),
-            Err(Rejection::NotAllowed),
-            "{payload:02X?}"
-        );
+        for (policy, target) in plain_and_sub_addressed() {
+            assert_eq!(
+                policy.approve(Protocol::Uds, target, payload),
+                Err(Rejection::NotAllowed),
+                "{payload:02X?} to {target:?}"
+            );
+        }
     }
 }
 
@@ -347,7 +412,12 @@ fn rejects_malformed_reads() {
         &[0x10, 0x60],                   // unknown session
         &[0x19],                         // no subfunction
     ] {
-        assert!(approve(ENGINE, payload).is_err(), "{payload:02X?}");
+        for (policy, target) in plain_and_sub_addressed() {
+            assert!(
+                policy.approve(Protocol::Uds, target, payload).is_err(),
+                "{payload:02X?} to {target:?}"
+            );
+        }
     }
 }
 
@@ -360,8 +430,11 @@ fn obd_modes_02_06_07_and_0a_are_reads_of_exactly_their_shape() {
         for data_len in 0..=len + 2 {
             let mut payload = vec![sid];
             payload.resize(1 + data_len, 0x01);
-            for target in [Target::ObdFunctional, ENGINE] {
-                let result = approve(target, &payload);
+            let broadcast = (Policy::read_only(), Target::ObdFunctional);
+            for (policy, target) in plain_and_sub_addressed().into_iter().chain([broadcast]) {
+                let result = policy
+                    .approve(Protocol::Uds, target, &payload)
+                    .map(|approved| approved.tier());
                 if data_len == len {
                     assert_eq!(result, Ok(Tier::Read), "{payload:02X?} to {target:?}");
                 } else {
@@ -477,6 +550,8 @@ fn any_target() -> impl Strategy<Value = Target> {
         any::<u32>().prop_map(Target::Physical29),
         (0x17FC_0000u32..=0x17FE_00FF).prop_map(Target::Physical29),
         (0x18DA_0000u32..=0x18DB_FFFF).prop_map(Target::Physical29),
+        (any::<u32>(), any::<u8>()).prop_map(|(id, a)| Target::physical_extended(id, a)),
+        (0x700u32..=0x7FF, any::<u8>()).prop_map(|(id, a)| Target::physical_extended(id, a)),
     ]
 }
 
@@ -552,22 +627,10 @@ proptest! {
 }
 
 const A7: [ModuleIds; 4] = [
-    ModuleIds {
-        request: 0x7E0,
-        reply: 0x7E8,
-    },
-    ModuleIds {
-        request: 0x7E1,
-        reply: 0x7E9,
-    },
-    ModuleIds {
-        request: 0x710,
-        reply: 0x77A,
-    },
-    ModuleIds {
-        request: 0x714,
-        reply: 0x77E,
-    },
+    ids(0x7E0, 0x7E8),
+    ids(0x7E1, 0x7E9),
+    ids(0x710, 0x77A),
+    ids(0x714, 0x77E),
 ];
 
 fn a7() -> Policy {
@@ -619,7 +682,6 @@ fn reply_ids_are_known_for_obd_ids_or_from_a_profile() {
 
 #[test]
 fn narrowing_refuses_inconsistent_modules() {
-    let ids = |request, reply| ModuleIds { request, reply };
     for (modules, error) in [
         (vec![ids(0x7E8, 0x7F0)], NarrowingError::Request(0x7E8)),
         (vec![ids(0x6FF, 0x769)], NarrowingError::Request(0x6FF)),
@@ -645,8 +707,7 @@ fn narrowing_refuses_inconsistent_modules() {
             "{modules:?}"
         );
     }
-    // Modules sharing a request and reply ID (extended addressing, such as Toyota's 0x750) are
-    // one target.
+    // A module listed twice is one target.
     let shared = [ids(0x750, 0x758), ids(0x750, 0x758)];
     assert!(Policy::read_only().narrowed_to(&shared).is_ok());
     assert!(
@@ -667,7 +728,13 @@ fn any_id() -> impl Strategy<Value = u32> {
 
 fn any_modules() -> impl Strategy<Value = Vec<ModuleIds>> {
     prop::collection::vec(
-        (any_id(), any_id()).prop_map(|(request, reply)| ModuleIds { request, reply }),
+        (any_id(), any_id(), prop::option::of(any::<u8>())).prop_map(
+            |(request, reply, address)| ModuleIds {
+                request,
+                reply,
+                address,
+            },
+        ),
         0..6,
     )
 }
@@ -685,8 +752,10 @@ proptest! {
         };
         if let Ok(approved) = narrowed.approve(protocol, target, &payload) {
             prop_assert!(Policy::read_only().approve(protocol, target, &payload).is_ok());
-            if let Target::Physical(id) | Target::Physical29(id) = target {
-                prop_assert!(modules.iter().any(|m| m.request == id));
+            if target != Target::ObdFunctional {
+                let id = target.can_id();
+                let address = target.extended_address();
+                prop_assert!(modules.iter().any(|m| m.request == id && m.address == address));
                 prop_assert!(!modules.iter().any(|m| m.reply == id));
             }
             prop_assert_eq!(approved.payload(), &payload[..]);
@@ -771,16 +840,17 @@ fn iso_29_bit_reply_ids_are_known_and_vag_ones_come_from_a_profile() {
         .unwrap();
     assert_eq!(approved.reply_id(), None);
     let narrowed = Policy::read_only()
-        .narrowed_to(&[ModuleIds {
-            request: VAG29_REQUEST,
-            reply: VAG29_REPLY,
-        }])
+        .narrowed_to(&[ids(VAG29_REQUEST, VAG29_REPLY)])
         .unwrap();
     let approved = narrowed
         .approve(Protocol::Uds, Target::Physical29(VAG29_REQUEST), &read)
         .unwrap();
     assert_eq!(approved.reply_id(), Some(VAG29_REPLY));
-    for target in [Target::Physical(0x710), Target::Physical(VAG29_REQUEST)] {
+    for target in [
+        Target::Physical(0x710),
+        Target::Physical(VAG29_REQUEST),
+        behind(0x2A),
+    ] {
         assert_eq!(
             narrowed.approve(Protocol::Uds, target, &read),
             Err(Rejection::WrongTarget)
@@ -790,7 +860,6 @@ fn iso_29_bit_reply_ids_are_known_and_vag_ones_come_from_a_profile() {
 
 #[test]
 fn narrowing_refuses_29_bit_pairs_of_mixed_width_or_on_the_wrong_ranges() {
-    let ids = |request, reply| ModuleIds { request, reply };
     for (modules, error) in [
         (
             vec![ids(VAG29_REPLY, VAG29_REQUEST)],
@@ -976,7 +1045,12 @@ fn a_tp20_disconnect_never_goes_to_ids_a_channel_shouldnt_have() {
 
 #[test]
 fn tp20_channel_frames_are_never_approved_from_caller_bytes() {
-    for target in [Target::Tp20Setup(0x5F), Target::Tp20Channel(0x740), ENGINE] {
+    for target in [
+        Target::Tp20Setup(0x5F),
+        Target::Tp20Channel(0x740),
+        ENGINE,
+        behind(0x2A),
+    ] {
         for payload in [
             &[0x5F, 0xC0, 0x00, 0x10, 0x00, 0x03, 0x01][..],
             &[0xA8],
@@ -1262,4 +1336,361 @@ fn a_common_id_read_goes_only_to_modules_the_policy_allows() {
         .map(|approved| approved.tier()),
         Err(Rejection::WrongTarget)
     );
+}
+
+#[test]
+fn a_sub_addressed_target_keeps_its_id_and_address() {
+    let approved = toyota()
+        .approve(Protocol::Uds, behind(0x2A), &[0x22, 0xF1, 0x87])
+        .unwrap();
+    assert_eq!(approved.target(), behind(0x2A));
+    assert_eq!(approved.target().can_id(), 0x750);
+    assert_eq!(approved.target().extended_address(), Some(0x2A));
+    assert!(!approved.target().is_29_bit());
+    assert_eq!(approved.reply_id(), Some(0x758));
+    for target in [
+        Target::ObdFunctional,
+        ENGINE,
+        Target::Physical29(VAG29_REQUEST),
+        Target::Tp20Setup(0x5F),
+        Target::Tp20Channel(0x740),
+    ] {
+        assert_eq!(target.extended_address(), None, "{target:?}");
+    }
+}
+
+#[test]
+fn a_policy_narrowed_to_one_sub_address_approves_only_it() {
+    let read = [0x22, 0xF1, 0x87];
+    let policy = Policy::read_only()
+        .narrowed_to(&[sub(0x750, 0x758, 0x2A)])
+        .unwrap();
+    assert!(policy.approve(Protocol::Uds, behind(0x2A), &read).is_ok());
+    for target in [
+        behind(0x40),
+        behind(0x00),
+        Target::Physical(0x750),
+        Target::Physical29(0x750),
+        Target::physical_extended(0x751, 0x2A),
+        Target::physical_extended(0x758, 0x2A),
+        Target::Physical(0x758),
+    ] {
+        assert_eq!(
+            policy.approve(Protocol::Uds, target, &read),
+            Err(Rejection::WrongTarget),
+            "{target:?}"
+        );
+    }
+    // A plain module's policy approves no address on its ID.
+    let plain = Policy::read_only()
+        .narrowed_to(&[ids(0x750, 0x758)])
+        .unwrap();
+    assert!(
+        plain
+            .approve(Protocol::Uds, Target::Physical(0x750), &read)
+            .is_ok()
+    );
+    for address in [0x00, 0x2A, 0xFF] {
+        assert_eq!(
+            plain.approve(Protocol::Uds, behind(address), &read),
+            Err(Rejection::WrongTarget),
+            "{address:02X}"
+        );
+    }
+}
+
+#[test]
+fn a_sub_addressed_target_needs_a_policy_that_lists_it() {
+    let empty = Policy::read_only().narrowed_to(&[]).unwrap();
+    for policy in [Policy::read_only(), empty] {
+        for target in [behind(0x2A), Target::physical_extended(0x7E0, 0x2A)] {
+            assert_eq!(
+                policy.approve(Protocol::Uds, target, &[0x22, 0xF1, 0x87]),
+                Err(Rejection::WrongTarget),
+                "{target:?}"
+            );
+            assert_eq!(
+                policy.approve(Protocol::Kwp2000, target, &[0x1A, 0x9B]),
+                Err(Rejection::WrongTarget),
+                "{target:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sub_addressed_module_follows_its_protocols_allowlist() {
+    let approved = toyota()
+        .approve(Protocol::Kwp2000, behind(0x6D), &[0x1A, 0x9B])
+        .unwrap();
+    assert_eq!(approved.protocol(), Protocol::Kwp2000);
+    for (protocol, payload) in [
+        (Protocol::Kwp2000, &[0x19, 0x02, 0xAF][..]),
+        (Protocol::Kwp2000, &[0x10, 0x89]),
+        (Protocol::Uds, &[0x1A, 0x9B]),
+    ] {
+        assert_eq!(
+            toyota().approve(protocol, behind(0x6D), payload),
+            Err(Rejection::NotAllowed),
+            "{protocol:?} {payload:02X?}"
+        );
+    }
+    assert_eq!(
+        toyota()
+            .approve(Protocol::Uds, behind(0x6D), &[0x09, 0x02])
+            .map(|a| a.tier()),
+        Ok(Tier::Read)
+    );
+}
+
+#[test]
+fn narrowing_refuses_an_address_a_normal_addressed_module_would_act_on() {
+    // The reads below cover every read service.
+    for sid in READ_SERVICES {
+        assert!(UDS_READS.iter().any(|read| read[0] == sid), "{sid:02X}");
+    }
+    for sid in KWP2000_READ_SERVICES {
+        assert!(KWP2000_READS.iter().any(|read| read[0] == sid), "{sid:02X}");
+    }
+    for address in (0x01..=0x07).chain(0x10..=0x1F) {
+        // Whatever else is wrong with the module's IDs.
+        for module in [sub(0x750, 0x758, address), sub(0x7E8, 0x7F0, address)] {
+            assert_eq!(
+                Policy::read_only().narrowed_to(&[module]).err(),
+                Some(NarrowingError::Address(address)),
+                "{module:X?}"
+            );
+        }
+        for (protocol, reads) in [
+            (Protocol::Uds, UDS_READS),
+            (Protocol::Kwp2000, KWP2000_READS),
+        ] {
+            for payload in reads {
+                for policy in [Policy::read_only(), toyota()] {
+                    assert_eq!(
+                        policy.approve(protocol, behind(address), payload),
+                        Err(Rejection::WrongTarget),
+                        "{address:02X} {payload:02X?}"
+                    );
+                }
+            }
+        }
+    }
+    // Both sides of each refused range, and the known Toyota addresses.
+    for address in [
+        0x00, 0x08, 0x0F, 0x20, 0x2A, 0x2C, 0x40, 0x5F, 0x6D, 0xC7, 0xFF,
+    ] {
+        assert!(
+            Policy::read_only()
+                .narrowed_to(&[sub(0x750, 0x758, address)])
+                .is_ok(),
+            "{address:02X}"
+        );
+    }
+}
+
+// The policy's rule, checked against the codec instead of its own list of addresses.
+#[test]
+fn no_approved_frame_to_a_sub_address_starts_a_request_with_normal_addressing() {
+    let mut allowed = 0;
+    for address in 0..=0xFF {
+        let Ok(policy) = Policy::read_only().narrowed_to(&[sub(0x750, 0x758, address)]) else {
+            continue;
+        };
+        allowed += 1;
+        for (protocol, reads) in [
+            (Protocol::Uds, UDS_READS),
+            (Protocol::Kwp2000, KWP2000_READS),
+        ] {
+            for payload in reads {
+                let approved = policy.approve(protocol, behind(address), payload).unwrap();
+                let own = Addressing::Extended(approved.target().extended_address().unwrap());
+                let mut segmenter = Segmenter::new(approved.payload(), own).unwrap();
+                loop {
+                    match segmenter.step() {
+                        Step::Send(frame) => {
+                            // The adapter pads every frame to 8 bytes.
+                            let mut padded = [0; 8];
+                            padded[..frame.as_bytes().len()].copy_from_slice(frame.as_bytes());
+                            let heard = Frame::parse(&padded, Addressing::Normal);
+                            assert!(
+                                !matches!(heard, Ok(Frame::Single(_) | Frame::First { .. })),
+                                "{padded:02X?} is {heard:?}"
+                            );
+                        }
+                        Step::WaitForFlowControl => segmenter
+                            .flow_control(FlowControl {
+                                status: FlowStatus::ContinueToSend,
+                                block_size: 0,
+                                st_min: std::time::Duration::ZERO,
+                            })
+                            .unwrap(),
+                        Step::Done => break,
+                        Step::Aborted => panic!("aborted"),
+                    }
+                }
+            }
+        }
+    }
+    // Every address but 01 to 07 and 10 to 1F.
+    assert_eq!(allowed, 233);
+}
+
+#[test]
+fn narrowing_a_sub_address_keeps_the_rules_of_its_ids() {
+    for request in [0x700, 0x7E0, 0x7FF] {
+        assert!(
+            Policy::read_only()
+                .narrowed_to(&[sub(request, 0x758, 0x2A)])
+                .is_ok(),
+            "{request:03X}"
+        );
+    }
+    for (modules, error) in [
+        (
+            vec![sub(0x6FF, 0x758, 0x2A)],
+            NarrowingError::Request(0x6FF),
+        ),
+        (
+            vec![sub(0x7DF, 0x758, 0x2A)],
+            NarrowingError::Request(0x7DF),
+        ),
+        (
+            vec![sub(0x7E8, 0x758, 0x2A)],
+            NarrowingError::Request(0x7E8),
+        ),
+        (
+            vec![sub(0x800, 0x758, 0x2A)],
+            NarrowingError::Request(0x800),
+        ),
+        (vec![sub(0x750, 0x7DF, 0x2A)], NarrowingError::Reply(0x7DF)),
+        (
+            vec![sub(VAG29_REQUEST, VAG29_REPLY, 0x2A)],
+            NarrowingError::AddressOn29Bit(VAG29_REQUEST),
+        ),
+        (
+            vec![sub(0x18DA_10F1, 0x18DA_F110, 0x2A)],
+            NarrowingError::AddressOn29Bit(0x18DA_10F1),
+        ),
+        (
+            vec![ids(0x750, 0x758), sub(0x750, 0x758, 0x2A)],
+            NarrowingError::MixedAddressing(0x750),
+        ),
+        (
+            vec![sub(0x750, 0x758, 0x2A), ids(0x750, 0x758)],
+            NarrowingError::MixedAddressing(0x750),
+        ),
+        (
+            vec![sub(0x750, 0x758, 0x2A), sub(0x750, 0x759, 0x40)],
+            NarrowingError::AmbiguousReply(0x750),
+        ),
+        (
+            vec![sub(0x750, 0x758, 0x2A), sub(0x758, 0x760, 0x40)],
+            NarrowingError::RequestIsReply(0x758),
+        ),
+    ] {
+        assert_eq!(
+            Policy::read_only().narrowed_to(&modules).err(),
+            Some(error),
+            "{modules:X?}"
+        );
+    }
+    let twice = [sub(0x750, 0x758, 0x2A), sub(0x750, 0x758, 0x2A)];
+    assert!(Policy::read_only().narrowed_to(&twice).is_ok());
+    for (error, part) in [
+        (NarrowingError::Address(0x05), "05"),
+        (NarrowingError::AddressOn29Bit(VAG29_REQUEST), "17FC0076"),
+        (NarrowingError::MixedAddressing(0x750), "750"),
+    ] {
+        assert!(error.to_string().contains(part), "{error}");
+    }
+}
+
+#[test]
+fn narrowing_again_narrows_the_sub_addresses() {
+    let read = [0x22, 0xF1, 0x87];
+    let again = toyota()
+        .narrowed_to(&[sub(0x750, 0x758, 0x6D), sub(0x750, 0x758, 0x40)])
+        .unwrap();
+    assert!(again.approve(Protocol::Uds, behind(0x6D), &read).is_ok());
+    for target in [behind(0x2A), behind(0x40), ENGINE, Target::Physical(0x750)] {
+        assert_eq!(
+            again.approve(Protocol::Uds, target, &read),
+            Err(Rejection::WrongTarget),
+            "{target:?}"
+        );
+    }
+    // Listing the ID as a plain module can't bring back what an earlier list didn't have.
+    let plain = toyota().narrowed_to(&[ids(0x750, 0x758)]).unwrap();
+    let none = toyota().narrowed_to(&[]).unwrap();
+    for policy in [plain, none] {
+        for target in [behind(0x2A), Target::Physical(0x750)] {
+            assert_eq!(
+                policy.approve(Protocol::Uds, target, &read),
+                Err(Rejection::WrongTarget),
+                "{target:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tp20_channel_stays_off_a_sub_addressed_modules_ids() {
+    for send in [0x750, 0x758] {
+        let policy = toyota();
+        let rejected = opened(&policy, 0x300, send)
+            .and_then(|channel| policy.approve_tp20_disconnect(&channel));
+        assert_eq!(rejected, Err(Rejection::WrongTarget), "{send:X}");
+    }
+}
+
+fn shared_modules() -> impl Strategy<Value = Vec<ModuleIds>> {
+    let address = prop::option::of(prop::sample::select(&[0x00u8, 0x08, 0x0F, 0x2A, 0x6D][..]));
+    prop::collection::vec(
+        (prop::sample::select(&[0x750u32, 0x751, 0x7E0][..]), address).prop_map(
+            |(request, address)| ModuleIds {
+                request,
+                reply: request + 8,
+                address,
+            },
+        ),
+        0..4,
+    )
+}
+
+proptest! {
+    #[test]
+    fn a_sub_address_is_approved_only_where_it_is_listed(
+        modules in shared_modules(),
+        id in prop::sample::select(&[0x750u32, 0x751, 0x758, 0x7E0][..]),
+        address in prop::sample::select(&[0x00u8, 0x05, 0x08, 0x2A, 0x40, 0x6D][..]),
+        protocol in prop::sample::select(&[Protocol::Uds, Protocol::Kwp2000][..]),
+        sid in prop::sample::select(
+            [&READ_SERVICES[..], &KWP2000_READ_SERVICES, &FLASH_SERVICES, &KWP2000_FLASH_SERVICES, &[0x04, 0x14, 0x27, 0x2E, 0x3B]].concat()
+        ),
+        data in prop::collection::vec(any::<u8>(), 0..8),
+    ) {
+        let Ok(narrowed) = Policy::read_only().narrowed_to(&modules) else {
+            return Ok(());
+        };
+        let mut payload = vec![sid];
+        payload.extend(data);
+        let target = Target::physical_extended(id, address);
+        if let Ok(approved) = narrowed.approve(protocol, target, &payload) {
+            prop_assert_eq!(approved.tier(), Tier::Read);
+            let listed = modules
+                .iter()
+                .find(|m| m.request == id && m.address == Some(address));
+            prop_assert_eq!(listed.map(|m| m.reply), approved.reply_id());
+            prop_assert!(listed.is_some());
+            let (reads, flash) = match protocol {
+                Protocol::Kwp2000 => (&KWP2000_READ_SERVICES[..], &KWP2000_FLASH_SERVICES[..]),
+                _ => (&READ_SERVICES[..], &FLASH_SERVICES[..]),
+            };
+            prop_assert!(reads.contains(&sid) && !flash.contains(&sid));
+        }
+        if narrowed.approve(protocol, Target::Physical(id), &payload).is_ok() {
+            prop_assert!(modules.iter().any(|m| m.request == id && m.address.is_none()));
+        }
+    }
 }

@@ -4,7 +4,10 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use obdcracker_safety::{Approved, Policy, Protocol, SupplyVoltage, Target};
+use obdcracker_safety::{
+    Approved, ApprovedFlowControl, FeedOutcome, ModuleIds, Policy, Protocol, ReplyWindow,
+    SupplyVoltage, Target,
+};
 use obdcracker_transport::audit_log::{self, Record};
 use obdcracker_transport::{
     Audited, Error, Heard, LinkEvent, Listen, ListenEnd, ListenFilter, OnFrame, Response,
@@ -147,6 +150,7 @@ fn reads_a_line_of_every_kind_audited_writes() {
     let got: Vec<Record> = entries.into_iter().map(|entry| entry.record).collect();
     let request = Record::Tx {
         id: 0x7E0,
+        address: None,
         payload: vec![0x22, 0xF1, 0x87],
     };
     assert_eq!(
@@ -181,6 +185,7 @@ fn reads_a_line_of_every_kind_audited_writes() {
             Record::Lost { count: 3 },
             Record::Rx {
                 id: 0x17FE_0076,
+                address: None,
                 payload: vec![0x62, 0xF1, 0x87],
             },
             Record::Voltage { millivolts: None },
@@ -207,6 +212,191 @@ fn reads_a_line_of_every_kind_audited_writes() {
             },
         ]
     );
+}
+
+// Takes any request and answers from the address it went to.
+#[derive(Default)]
+struct Answering(Option<(u32, Option<u8>)>);
+
+impl Transport for Answering {
+    fn send(&mut self, request: &Approved) -> Result<(), Error> {
+        self.0 = request
+            .reply_id()
+            .map(|id| (id, request.target().extended_address()));
+        Ok(())
+    }
+
+    fn recv(&mut self, _: Duration) -> Result<Response, Error> {
+        let (id, address) = self.0.take().ok_or(Error::Timeout)?;
+        Ok(Response::new(id, vec![0x62, 0xF1, 0x87]).with_address(address))
+    }
+}
+
+#[test]
+fn a_sub_addressed_modules_lines_hold_its_address_and_others_stay_as_they_were() {
+    let log = temp_log("address");
+    let policy = Policy::read_only()
+        .narrowed_to(&[
+            ModuleIds {
+                request: 0x750,
+                reply: 0x758,
+                address: Some(0x2A),
+            },
+            ModuleIds {
+                request: 0x7E0,
+                reply: 0x7E8,
+                address: None,
+            },
+        ])
+        .unwrap();
+    {
+        let mut audited = Audited::open(&log, Answering::default(), "sim").unwrap();
+        for target in [
+            Target::physical_extended(0x750, 0x2A),
+            Target::Physical(0x7E0),
+        ] {
+            let read = policy
+                .approve(Protocol::Uds, target, &[0x22, 0xF1, 0x87])
+                .unwrap();
+            audited.send(&read).unwrap();
+            audited.recv(Duration::ZERO).unwrap();
+        }
+    }
+    let written = std::fs::read(&log).unwrap();
+    let lines: Vec<&str> = std::str::from_utf8(&written)
+        .unwrap()
+        .lines()
+        .map(|line| line.split_once(',').unwrap().1)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            r#""dir":"tx","id":"750","address":"2A","payload":"22 F1 87","link":"sim"}"#,
+            r#""dir":"rx","id":"758","address":"2A","payload":"62 F1 87","link":"sim"}"#,
+            r#""dir":"tx","id":"7E0","payload":"22 F1 87","link":"sim"}"#,
+            r#""dir":"rx","id":"7E8","payload":"62 F1 87","link":"sim"}"#,
+        ]
+    );
+    let addresses: Vec<Option<u8>> = records(&written)
+        .into_iter()
+        .map(|record| match record {
+            Record::Tx { address, .. } | Record::Rx { address, .. } => address,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(addresses, [Some(0x2A), Some(0x2A), None, None]);
+}
+
+// A sub-addressed module's long reply, as a raw-CAN backend receives it: its flow control is
+// reported, then the reply arrives.
+struct LongSubReply(Option<Approved>);
+
+impl Transport for LongSubReply {
+    fn send(&mut self, request: &Approved) -> Result<(), Error> {
+        self.0 = Some(request.clone());
+        Ok(())
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Result<Response, Error> {
+        self.recv_logged(timeout, &mut |_| Ok(()))
+    }
+
+    fn recv_logged(
+        &mut self,
+        _: Duration,
+        before_send: &mut dyn FnMut(&ApprovedFlowControl) -> Result<(), Error>,
+    ) -> Result<Response, Error> {
+        let request = self.0.take().ok_or(Error::Timeout)?;
+        let first = [0x2A, 0x10, 0x07, 0x62, 0xF1, 0x87, 1, 2];
+        match ReplyWindow::open(&request).unwrap().feed(0x758, &first) {
+            Ok(FeedOutcome::SendFlowControl(token)) => before_send(&token)?,
+            other => panic!("{other:?}"),
+        }
+        Ok(Response::new(0x758, vec![0x62, 0xF1, 0x87, 1, 2, 3, 4]).with_address(Some(0x2A)))
+    }
+}
+
+#[test]
+fn a_sub_addressed_request_flow_control_and_reply_read_back() {
+    let log = temp_log("sub-flow-control");
+    let request = Policy::read_only()
+        .narrowed_to(&[ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: Some(0x2A),
+        }])
+        .unwrap()
+        .approve(
+            Protocol::Uds,
+            Target::physical_extended(0x750, 0x2A),
+            &[0x22, 0xF1, 0x87],
+        )
+        .unwrap();
+    {
+        let mut audited = Audited::open(&log, LongSubReply(None), "gsusb").unwrap();
+        audited.send(&request).unwrap();
+        audited.recv(Duration::ZERO).unwrap();
+    }
+    let got: Vec<_> = records(&std::fs::read(&log).unwrap())
+        .into_iter()
+        .map(|record| match record {
+            Record::Tx {
+                id,
+                address,
+                payload,
+            } => ("tx", id, address, payload),
+            Record::Rx {
+                id,
+                address,
+                payload,
+            } => ("rx", id, address, payload),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("tx", 0x750, Some(0x2A), vec![0x22, 0xF1, 0x87]),
+            ("tx", 0x750, Some(0x2A), vec![0x30, 0x00, 0x00]),
+            ("rx", 0x758, Some(0x2A), vec![0x62, 0xF1, 0x87, 1, 2, 3, 4]),
+        ]
+    );
+}
+
+#[test]
+fn an_address_is_read_only_as_the_log_writes_it() {
+    let with =
+        |address: &str| TX.replace(r#""payload""#, &format!(r#""address":{address},"payload""#));
+    for (text, address) in [(r#""00""#, 0x00), (r#""0F""#, 0x0F), (r#""FF""#, 0xFF)] {
+        let got = records(with(text).as_bytes());
+        assert!(
+            matches!(&got[..], [Record::Tx { address: Some(a), .. }] if *a == address),
+            "{got:?}"
+        );
+    }
+    for bad in [
+        r#""0f""#,
+        r#""F""#,
+        r#""00F""#,
+        r#""+F""#,
+        r#""100""#,
+        r#""""#,
+        r#""2A ""#,
+        "15",
+        "null",
+        r#""2A","address":"2A""#,
+    ] {
+        refusal(with(bad).as_bytes());
+    }
+    // Only a request or a reply has one.
+    for line in [
+        r#"{"ts_ms":1,"dir":"tx_frame","id":"750","address":"2A","payload":"","link":"sim"}"#,
+        r#"{"ts_ms":1,"dir":"rx_frame","id":"758","address":"2A","payload":"","link":"sim"}"#,
+        r#"{"ts_ms":1,"dir":"err","op":"send","id":"750","address":"2A","error":"","link":"sim"}"#,
+        r#"{"ts_ms":1,"dir":"heard","id":"750","address":"2A","payload":"","link":"sim"}"#,
+    ] {
+        refusal(line.as_bytes());
+    }
 }
 
 const TX: &str = r#"{"ts_ms":1,"dir":"tx","id":"7E0","payload":"22 F1 87","link":"sim"}"#;

@@ -7,7 +7,7 @@ use std::fmt;
 
 use obdcracker_core::response::{self, Error as ReplyError};
 use obdcracker_core::uds::READ_DATA_BY_IDENTIFIER;
-use obdcracker_safety::{Policy, Protocol, Rejection, Target};
+use obdcracker_safety::{Policy, Protocol, Rejection};
 
 use crate::fingerprint::{FingerprintError, ReadError, UdsModule, ask};
 use crate::{Error, Timing, Transport};
@@ -118,6 +118,9 @@ pub fn check_dids(dids: &[u16]) -> Result<(), ReadDidsError> {
 /// (otherwise it fails with [`Error::Adapter`], writing nothing): send a single-frame request
 /// first, such as this function with one DID.
 ///
+/// A module with an extended address takes a request of at most 6 bytes, 2 DIDs, through an
+/// [`crate::elm::Elm`], which refuses a longer one with [`Error::Adapter`], writing nothing.
+///
 /// # Errors
 ///
 /// [`ReadDidsError`]: the DID list is empty, too long or has a duplicate, the policy refuses the
@@ -134,7 +137,7 @@ pub fn read_dids<T: Transport + ?Sized>(
     let mut payload = vec![READ_DATA_BY_IDENTIFIER];
     payload.extend(dids.iter().flat_map(|did| did.to_be_bytes()));
     let request = policy
-        .approve(Protocol::Uds, Target::physical(module.request_id), &payload)
+        .approve(Protocol::Uds, module.target(), &payload)
         .map_err(ReadDidsError::Rejected)?;
     ask(transport, &request, module.response_id, timing, |reply| {
         split(reply, dids, &length_of)

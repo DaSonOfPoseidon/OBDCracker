@@ -54,8 +54,8 @@ All of these, checked before anything is written; each failure is an `Error::Ada
   control is recognised, and the receive filter is narrowed to it. A broadcast (0x7DF) is refused: ISO 15765-2
   allows only single frames in functional addressing, and there is no single module to send flow control. The
   raw backend refuses it too (`raw-can.md`).
-- Normal addressing. Extended addressing (a Toyota sub-address, #112) is refused until it lands; `Segmenter` already
-  takes it, so what's missing is the address byte and the flow control data.
+- Normal addressing. A request with an extended address (a Toyota sub-address, #112) is never segmented: the driver
+  sends one frame and refuses a longer request ([elm327.md](../elm327.md#sub-addressed-modules)).
 - PP 26's value is known (section 2).
 - Not a TP2.0 frame: those are `Protocol::Tp20Channel` and take the existing raw path (section 8).
 

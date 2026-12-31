@@ -252,7 +252,7 @@ assert_eq!(serde_json::to_string(&scan)?, r#"{"ecus":[],"modules":[]}"#);
 
 `transport::live::Poller` reads a fixed list of mode 01 PIDs, and DIDs from profile modules, again and again. Each
 `poll` returns one `Sample`: when it started and finished, each emissions ECU's decoded value for every PID (in the order
-you gave them), and each module's answer to its `22` request. It never sleeps: you do, and `next_due` says until when.
+you gave them), and each module's answer to its `22` requests. It never sleeps: you do, and `next_due` says until when.
 
 ```rust,no_run
 use std::time::{Duration, Instant};
@@ -297,8 +297,12 @@ fn watch(adapter: &mut impl Transport) -> Result<(), Box<dyn std::error::Error>>
   unaffected. A PID the ECU leaves out of an otherwise good reply is `ReadError::NoReply`, which is how an ECU says it
   doesn't support it. An ECU that sent nothing has no entry.
 - **DIDs.** Each `DidPoll` is one module and its DIDs (at most `read_dids::MAX_DIDS`, none twice), with the data length
-  where the profile gives one. A module's DIDs are one `22` request, split as `read_dids` does, and come back as
-  `DidsData`: bytes, which you show as text or hex as the profile says. A module is named once per poller. An ELM327
+  where the profile gives one. A plain module's DIDs are one `22` request, split as `read_dids` does, and come back as
+  `DidsData`: bytes, which you show as text or hex as the profile says. A module is named once per poller, and so is a
+  request ID with its extended address. A module with one (`UdsModule::address`) is asked for two DIDs a request (6
+  bytes, the most an ELM327 sends it), and a DID with no length ends its request. A request refused with NRC 0x31
+  leaves its DIDs out (all of them refused so is the module's error), and any other failure ends the module's requests.
+  `Poller::did_follow_ups` lists each module's requests after its first without sending anything. An ELM327
   sends a request over 7 bytes (4 or more DIDs) only once an earlier request has shown that it echoes each character,
   which a poll's PID request does; a poller of DIDs alone must send a shorter request first.
 - **Late replies.** A request nobody answers may only be answered late, and a reply gives no sign of which poll it
@@ -347,9 +351,9 @@ assert!(diff_fingerprint(&before, &before)?.is_empty());
 # Ok::<(), DuplicateError>(())
 ```
 
-ECUs match by reply CAN ID and modules by name and reply CAN ID, and the changes come in a fixed order. A list that
-couldn't be read on one side (a calibration list that failed, say) is one `Change::Unreadable`, not every entry added or
-removed. Live PID values aren't compared. [`diff`](usage.md#diff) lists what is and the rest of the rules.
+ECUs match by reply CAN ID and modules by name, reply CAN ID and extended address, and the changes come in a fixed
+order. A list that couldn't be read on one side (a calibration list that failed, say) is one `Change::Unreadable`, not
+every entry added or removed. Live PID values aren't compared. [`diff`](usage.md#diff) lists what is and the rest of the rules.
 
 ## Crates
 

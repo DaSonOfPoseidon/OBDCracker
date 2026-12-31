@@ -291,6 +291,7 @@ fn the_extended_session_needs_the_reply_id_before_anything_is_sent() {
         name: "instruments".into(),
         request_id: 0x714,
         response_id: 0x77E,
+        address: None,
     };
     let err = sweep_dids(
         &mut car,

@@ -829,15 +829,6 @@ fn standard_dids_must_have_their_iso_format() {
 
 #[test]
 fn modules_the_sim_cannot_address_are_refused() {
-    let profile = Profile::from_toml(
-        "name = \"x\"\nbitrate = 500000\n[[module]]\nname = \"body\"\nrequest_id = 0x750\n\
-         response_id = 0x758\nprotocol = \"uds\"\nextended_address = 0x40\n",
-    )
-    .unwrap();
-    assert_eq!(
-        SimBus::new(&profile, "[[ecu]]\nmodule = \"body\"\n").unwrap_err(),
-        FixtureError::UnsupportedModule("body".into())
-    );
     let kwp = profile_with_protocol("kwp2000");
     assert_eq!(
         SimBus::new(&kwp, "[[ecu]]\nmodule = \"body\"\n").unwrap_err(),
@@ -1051,6 +1042,7 @@ fn wide_discovery_finds_a_module_past_the_first_range() {
             .map(|f| ModuleIds {
                 request: f.request_id,
                 reply: f.response_id,
+                address: None,
             })
             .collect()
     };
@@ -1058,7 +1050,8 @@ fn wide_discovery_finds_a_module_past_the_first_range() {
         ids(&found),
         [ModuleIds {
             request: 0x710,
-            reply: 0x77A
+            reply: 0x77A,
+            address: None,
         }]
     );
     let known = ids(&found);
@@ -1071,7 +1064,8 @@ fn wide_discovery_finds_a_module_past_the_first_range() {
         ids(&more),
         [ModuleIds {
             request: 0x773,
-            reply: 0x7DD
+            reply: 0x7DD,
+            address: None,
         }]
     );
     let sent: Vec<u32> = bus.sent().iter().map(|r| r.target().can_id()).collect();
@@ -1435,5 +1429,129 @@ fn a_scan_reads_each_listed_dtcs_detail_from_the_sim() {
                 }
             ),
         ]
+    );
+}
+
+#[test]
+fn a_sub_addressed_request_does_not_reach_the_plain_module_on_its_id() {
+    // The instruments' IDs, so a sim that ignored the address byte would answer.
+    let request = Policy::read_only()
+        .narrowed_to(&[obdcracker_safety::ModuleIds {
+            request: 0x714,
+            reply: 0x77E,
+            address: Some(0x2A),
+        }])
+        .unwrap()
+        .approve(
+            Protocol::Uds,
+            Target::physical_extended(0x714, 0x2A),
+            &uds::read_did(0xF187),
+        )
+        .unwrap();
+    let mut bus = a7();
+    bus.send(&request).unwrap();
+    assert_eq!(bus.sent(), [request]);
+    assert_eq!(bus.recv(TIMEOUT), Err(Error::Timeout));
+}
+
+// Two modules that share 0x750/0x758, told apart by their extended address.
+const BEHIND_750: &str = r#"
+name = "body modules"
+bitrate = 500000
+
+[[module]]
+name = "radar"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x0F
+
+[[module]]
+name = "camera"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x6D
+"#;
+
+const BEHIND_750_FIXTURE: &str = r#"
+[[ecu]]
+module = "radar"
+[[ecu.did]]
+id = 0xF187
+text = "RADAR PART NUMBER"
+
+[[ecu]]
+module = "camera"
+[[ecu.did]]
+id = 0xF187
+text = "CAMERA"
+"#;
+
+#[test]
+fn modules_behind_one_id_answer_only_to_their_own_address() {
+    let profile = Profile::from_toml(BEHIND_750).unwrap();
+    let policy = profile.narrow(Policy::read_only()).unwrap();
+    let mut bus = SimBus::new(&profile, BEHIND_750_FIXTURE).unwrap();
+    for (address, text) in [(0x0F, "RADAR PART NUMBER"), (0x6D, "CAMERA")] {
+        let request = policy
+            .approve(
+                Protocol::Uds,
+                Target::physical_extended(0x750, address),
+                &uds::read_did(0xF187),
+            )
+            .unwrap();
+        let replies =
+            exchange(&mut bus, &request, Expect::Module(0x758), Timing::default()).unwrap();
+        let mut reply = vec![0x62, 0xF1, 0x87];
+        reply.extend(text.bytes());
+        assert_eq!(
+            replies,
+            [Response::new(0x758, reply).with_address(Some(address))],
+            "{address:02X}"
+        );
+    }
+}
+
+#[test]
+fn a_sub_addressed_module_hears_no_plain_broadcast_or_other_address() {
+    let profile = Profile::from_toml(BEHIND_750).unwrap();
+    let mut bus = SimBus::new(&profile, BEHIND_750_FIXTURE).unwrap();
+    // The bare policy still allows a plain request on 0x750: no module here reads it.
+    assert_silent(&mut bus, Target::Physical(0x750), &uds::read_did(0xF187));
+    assert_silent(&mut bus, Target::ObdFunctional, &obd::current_data(0x0C));
+    let other = Policy::read_only()
+        .narrowed_to(&[obdcracker_safety::ModuleIds {
+            request: 0x750,
+            reply: 0x758,
+            address: Some(0x2A),
+        }])
+        .unwrap()
+        .approve(
+            Protocol::Uds,
+            Target::physical_extended(0x750, 0x2A),
+            &uds::read_did(0xF187),
+        )
+        .unwrap();
+    bus.send(&other).unwrap();
+    assert_eq!(bus.recv(TIMEOUT), Err(Error::Timeout));
+}
+
+// ISO 15765-4's emissions ECUs use normal addressing, so a sub-addressed module has no OBD-II
+// data to answer a broadcast with, even on an OBD-II ID pair.
+#[test]
+fn a_sub_addressed_module_cant_have_obd_data() {
+    let profile = Profile::from_toml(
+        "name = \"x\"\nbitrate = 500000\n[[module]]\nname = \"body\"\nrequest_id = 0x7E0\n\
+         response_id = 0x7E8\nprotocol = \"uds\"\nextended_address = 0x40\n",
+    )
+    .unwrap();
+    assert_eq!(
+        SimBus::new(
+            &profile,
+            "[[ecu]]\nmodule = \"body\"\n[ecu.obd]\ndtcs = []\n"
+        )
+        .unwrap_err(),
+        FixtureError::NotObd("body".into())
     );
 }
