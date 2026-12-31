@@ -51,7 +51,7 @@ the driver reports as `BUFFER FULL`.
 
 Sub-addressed modules (Toyota's behind 0x750) get requests of up to 6 bytes, with `STCAF 2` on an STN chip and
 `AT CEA` otherwise, which then needs an adapter that echoes as it reads ([details](elm327.md#sub-addressed-modules)).
-Tested against the fake adapter only: no real adapter or car has confirmed it.
+Confirmed on two cars with an OBDLink EX (an STN). The `AT CEA` path is tested against the fake adapter only.
 
 It sends VW TP2.0 frames raw (`AT CAF0`), and only on an adapter that echoes each character as it reads it, such as
 the OBDLink EX; whole-line echoers, such as many clones, can't send them. On an open channel it stops the adapter

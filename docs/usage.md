@@ -219,11 +219,11 @@ Some cars put several modules on one pair of CAN IDs and tell them apart by an e
 `sweep` and `live` read it like any other module. Text shows it as its reply ID and address (`758/2A`), and `--json`
 documents give it an [`address`](json.md#field-forms) field.
 
-Through an ELM327, a request to such a module is at most 6 bytes ([why](elm327.md#sub-addressed-modules); no real
-adapter or car has confirmed it). `scan` and `live` split their own DID reads into two DIDs a request. `read-dids` sends
-the one request you ask for, so it takes 2 DIDs there: a longer read is refused before its request is written, with
-status 1. With a `--profile` that has a `[vin]` table, the [VIN check](#checking-the-car-against---profile) has been
-sent by then. The other backends send it in segments.
+Through an ELM327, a request to such a module is at most 6 bytes ([why](elm327.md#sub-addressed-modules)). Reading
+one is confirmed on a car with an STN, not with a plain ELM327. `scan` and `live` split their own DID reads into two
+DIDs a request. `read-dids` sends the one request you ask for, so it takes 2 DIDs there: a longer read is refused before
+its request is written, with status 1. With a `--profile` that has a `[vin]` table, the
+[VIN check](#checking-the-car-against---profile) has been sent by then. The other backends send it in segments.
 
 `scan` reads the modules the profile lists; [`scan --discover-extended`](#--discover-extended) looks for the rest.
 
