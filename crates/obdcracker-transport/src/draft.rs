@@ -172,8 +172,10 @@ struct Seen {
     malformed_dids: BTreeSet<u16>,
     // DIDs answered with no data.
     empty_dids: BTreeSet<u16>,
-    // DIDs refused when asked for alone.
+    // DIDs asked for alone, and of those the ones refused and the ones answered "busy".
+    asked_alone: BTreeSet<u16>,
     refused_dids: BTreeSet<u16>,
+    busy_dids: BTreeSet<u16>,
     // The VIN DID, asked for alone, was answered with no VIN and no filler for one.
     bad_vin: bool,
 }
@@ -185,6 +187,15 @@ impl Seen {
             Some(Nrc::ServiceNotSupported) => self.unconfirming.unsupported = true,
             Some(Nrc::GeneralReject) => self.unconfirming.rejected = true,
             _ => self.uds = true,
+        }
+    }
+
+    // Counts the refusal of one DID's read. "Busy" refuses nothing about the DID.
+    fn refused_alone(&mut self, did: u16, refusal: Option<Nrc>) {
+        if refusal == Some(Nrc::BusyRepeatRequest) {
+            self.busy_dids.insert(did);
+        } else {
+            self.refused_dids.insert(did);
         }
     }
 
@@ -217,6 +228,8 @@ struct Log<'a> {
     // when it last heard or sent a frame.
     extended: BTreeMap<(u32, Option<u8>), u64>,
     pairs: BTreeMap<Pair, Seen>,
+    // The request ID, address and DID of each read of one DID, answered or not.
+    asked_alone: BTreeSet<(u32, Option<u8>, u16)>,
     // Every ID a request to or a reply from a sub-addressed module used.
     sub_addressed_ids: BTreeSet<u32>,
     // The request ID and address of each request the policy would refuse for its address.
@@ -265,6 +278,10 @@ impl<'a> Log<'a> {
             self.ignored
                 .insert("VW TP2.0 frames were skipped: a draft holds no TP2.0 module");
         } else {
+            if let [0x22, high, low] = *payload {
+                let did = u16::from_be_bytes([high, low]);
+                self.asked_alone.insert((id, address, did));
+            }
             self.open = Some(Request {
                 id,
                 address,
@@ -349,7 +366,7 @@ impl<'a> Log<'a> {
         }
         if outcome.is_err() {
             if let [0x22, high, low] = *open.payload {
-                seen.refused_dids.insert(u16::from_be_bytes([high, low]));
+                seen.refused_alone(u16::from_be_bytes([high, low]), refusal);
             }
             return Ok(());
         }
@@ -408,7 +425,7 @@ impl<'a> Log<'a> {
         }
     }
 
-    fn draft(self, options: &Options) -> Result<Draft, DraftError> {
+    fn draft(mut self, options: &Options) -> Result<Draft, DraftError> {
         if !self.requested {
             return Err(DraftError::NoRequests);
         }
@@ -446,6 +463,10 @@ impl<'a> Log<'a> {
                 id_label(id, Some(address))
             )
         }));
+        for (&(request, _, address), seen) in &mut self.pairs {
+            let module = (request, address, 0)..=(request, address, u16::MAX);
+            seen.asked_alone = self.asked_alone.range(module).map(|read| read.2).collect();
+        }
         let modules = modules(self.pairs, &self.sub_addressed_ids, &mut header, &mut notes);
         if modules.is_empty() {
             notes.push("no module is listed".to_owned());
@@ -585,8 +606,8 @@ fn modules(
 
 // The DIDs the draft doesn't list: read only in the extended session, asked for only in reads of
 // several (whose replies may have left some out), answered with a malformed value or no data, or
-// asked for in a read of several and refused alone. A DID refused alone and nothing else gets no
-// note: a scan asks for many a module doesn't have.
+// asked for in a read of several and then alone to no value. A DID only ever asked for alone and
+// refused, busy or unanswered gets no note: a scan asks for many a module doesn't have.
 fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
     let mut note = |dids: Vec<u16>, why: &str| {
         if !dids.is_empty() {
@@ -613,14 +634,7 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
         seen.grouped_dids
             .iter()
             .copied()
-            .filter(|did| {
-                unlisted(did)
-                    && !seen.extended_dids.contains(did)
-                    && !seen.malformed_dids.contains(did)
-                    && !seen.empty_dids.contains(did)
-                    && !seen.refused_dids.contains(did)
-                    && !noted_as_bad_vin(did)
-            })
+            .filter(|did| unlisted(did) && !seen.asked_alone.contains(did))
             .collect(),
         "asked for only with other DIDs, which gives no lengths",
     );
@@ -644,20 +658,41 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
             .collect(),
         "answered with no data",
     );
+    let got_nothing_alone = |did: &u16| {
+        unlisted(did)
+            && seen.grouped_dids.contains(did)
+            && !seen.extended_dids.contains(did)
+            && !seen.malformed_dids.contains(did)
+            && !seen.empty_dids.contains(did)
+            && !noted_as_bad_vin(did)
+    };
     note(
         seen.refused_dids
             .iter()
             .copied()
-            .filter(|did| {
-                unlisted(did)
-                    && seen.grouped_dids.contains(did)
-                    && !seen.extended_dids.contains(did)
-                    && !seen.malformed_dids.contains(did)
-                    && !seen.empty_dids.contains(did)
-                    && !noted_as_bad_vin(did)
-            })
+            .filter(got_nothing_alone)
             .collect(),
         "refused when asked for by itself",
+    );
+    note(
+        seen.busy_dids
+            .iter()
+            .copied()
+            .filter(|did| got_nothing_alone(did) && !seen.refused_dids.contains(did))
+            .collect(),
+        "busy when asked for by itself",
+    );
+    note(
+        seen.asked_alone
+            .iter()
+            .copied()
+            .filter(|did| {
+                got_nothing_alone(did)
+                    && !seen.refused_dids.contains(did)
+                    && !seen.busy_dids.contains(did)
+            })
+            .collect(),
+        "not answered when asked for by itself",
     );
 }
 
