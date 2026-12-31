@@ -90,8 +90,9 @@ Two options, each with its own list of commands:
 - `--dry-run` works with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `live` and `update`. The car commands print the frames
   they would send and open no adapter; `update` makes the same lookups and prints the command it would run, and installs
   nothing. `adapter`, `diff` and the `profile` commands refuse it, and `ports` ignores it.
-- `--sim a7` works with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live`, and runs the command against a simulated A7.
-  `adapter`, `update`, `diff` and the `profile` commands refuse it with status 2, and `ports` ignores it.
+- `--sim a7` and `--sim venza` work with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live`, and run the
+  command against a simulated A7 or Venza. `adapter`, `update`, `diff` and the `profile` commands refuse them with status
+  2, and `ports` ignores them.
 
 ## Vehicle profiles (`--profile`)
 
@@ -100,7 +101,7 @@ obdcracker --profile a7 scan            # a built-in profile, by name
 obdcracker --profile camry.toml scan    # a profile file
 ```
 
-`--profile` takes a built-in profile's name (`a7`) or else reads the value as the path of a profile file
+`--profile` takes a built-in profile's name (`a7` or `venza`) or else reads the value as the path of a profile file
 ([format](profiles.md#file-format)). A built-in name wins over a file of that name, so write `./a7` to load the file.
 The file is read once, before any adapter is opened: one that can't be read, isn't UTF-8, is over 4 MiB or isn't a
 valid profile ends the command with exit status 2 and nothing sent. A profile only narrows what the

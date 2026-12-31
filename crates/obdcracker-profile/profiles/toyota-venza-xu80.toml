@@ -4,8 +4,8 @@
 # over 0x700..=0x7F7 and behind 0x750 (#401). `tests/data/venza-replies.txt` keeps the replies, and tests check the
 # profile against them. Each F18C length is what this car's module sent, so it holds for these variants only.
 #
-# A module has a name where commaai/opendbc (docs/third-party.md) names its address on Toyotas. None of the names is
-# confirmed by this car. The rest are named by their address.
+# A name here is what commaai/opendbc (docs/third-party.md) has at that address on Toyotas; none is confirmed by this
+# car. The other modules are named by their address, 0x791 too, though opendbc lists a driving support unit there.
 #
 # 0x7E0, 0x7E2, 0x7E3, 0x7E5 and 0x7E6 aren't listed: they answer OBD-II, and no UDS read this session sent them got a
 # reply, so an entry would make every scan wait on a module that says nothing. 0x7E1 answered nothing at all.
