@@ -5253,7 +5253,11 @@ extended_address = 0x5F
                     "--did",
                     "transmission:0103",
                 ],
-                &["750 2A 05 22 01 01 01 02", "750 2A 03 22 01 03"],
+                &[
+                    "750 2A 05 22 01 01 01 02",
+                    "750 2A 03 22 01 03",
+                    "a module with an extended address takes two DIDs a request, so its further",
+                ],
             ),
         ];
         for (words, lines) in cases {

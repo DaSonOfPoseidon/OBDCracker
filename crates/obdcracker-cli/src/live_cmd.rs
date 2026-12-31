@@ -733,6 +733,12 @@ fn dry_run<T: Transport>(transport: &mut T, timing: Timing, poller: &mut Poller)
          next is supported) once, then on every poll each PID request above to the ECUs that list \
          one of its PIDs (PIDs no ECU lists are left out), then each module's DID request"
     );
+    if poller.did_follow_ups().next().is_some() {
+        println!(
+            "a module with an extended address takes two DIDs a request, so its further \
+             requests follow its first: they are the last above"
+        );
+    }
     println!(
         "it goes on until --duration is over or Ctrl-C, one poll every --interval or as soon as a \
          slower poll is over"

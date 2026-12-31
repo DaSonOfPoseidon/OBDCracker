@@ -623,7 +623,8 @@ JSON document.
 
 **`--dry-run`** polls once through the dry run: it prints the frames of the bitmap request (`01 00`) and of each module's DID
 request, then the PID requests a poll sends once the bitmaps are read (up to six known PIDs a request, any other PID
-alone), and says what the rest of a live run does. It takes no `--csv`, since nothing is written.
+alone), then the further DID requests of a module [behind an extended address](#modules-behind-an-extended-address), and
+says what the rest of a live run does. It takes no `--csv`, since nothing is written.
 
 ### The CSV
 
