@@ -229,7 +229,7 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   left out with a note.
 - **Extended session:** a DID read only while its module may have been in it (after `10 03`, until `50 01` or
   10 s in which it heard and sent nothing) is left out with a note, and no draft says `session = "extended"`. Add it
-  by hand once it is known.
+  by hand once it is known. A broadcast (7DF) counts for no module with an extended address, which doesn't hear it.
 - **VIN:** `[vin]` gets the manufacturer code alone, with no years or descriptor pattern, and a comment shows the rest
   masked. A log with two different VINs is refused. A VIN read in a request for several DIDs isn't seen.
   A malformed VIN is ignored with a note; 17 of one filler byte, which means no VIN is stored, lists the DID.

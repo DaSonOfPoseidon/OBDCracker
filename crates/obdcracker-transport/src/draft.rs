@@ -213,7 +213,8 @@ impl<'a> Log<'a> {
         self.extended
             .retain(|_, last| now.saturating_sub(*last) <= SESSION_LAPSE_MS);
         for (module, last) in &mut self.extended {
-            if *module == (id, address) || id == FUNCTIONAL {
+            // A broadcast has no address byte, so a module behind a shared ID doesn't hear it.
+            if *module == (id, address) || (id == FUNCTIONAL && module.1.is_none()) {
                 *last = now;
             }
         }

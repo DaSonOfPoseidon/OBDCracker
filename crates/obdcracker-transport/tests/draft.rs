@@ -831,6 +831,24 @@ fn modules_behind_one_id_keep_their_own_sessions() {
     );
 }
 
+// A broadcast's frames don't start with the module's address byte, so it doesn't hear them.
+#[test]
+fn a_broadcast_keeps_no_sub_addressed_session_open() {
+    let mut lines = vec![
+        addressed("tx", "750", "2A", "10 03"),
+        addressed("rx", "758", "2A", "50 03"),
+    ];
+    lines.extend((1..=6).map(|n| at(n * 9_000, &tx("7DF", "01 00"))));
+    lines.extend(sub_read("750", "758", "2A", 0x0101, &[1]).map(|line| at(60_000, &line)));
+    let draft = drafted(&lines);
+    assert_eq!(
+        did(only_module(&draft), 0x0101).length,
+        Some(1),
+        "{}",
+        notes(&draft)
+    );
+}
+
 #[test]
 fn an_extended_address_the_policy_refuses_is_a_note_not_a_module() {
     for address in ["01", "07", "10", "1F"] {
