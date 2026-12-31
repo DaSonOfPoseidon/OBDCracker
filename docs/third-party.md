@@ -53,6 +53,7 @@ the repo. The same goes for any GPL, non-commercial or unlicensed source:
 | Source | License | Use |
 |---|---|---|
 | [OBDb](https://github.com/OBDb) | CC BY-SA 4.0 | Manufacturer DIDs, module addresses and signal scalings, one repo per model (`signalsets/v3/default.json`). A cross-check when writing a profile. Its entries are community-sourced, often for other model years, and many are still flagged for debugging (`dbg`), so a DID taken from it still goes through the sim, a dry run and a live read. [`profile import-obdb`](usage.md#profile-import-obdb) drafts a profile from a file the user downloads; its header carries the credit, and no draft of OBDb's data goes into the repo. |
+| [Wikipedia, OBD-II PIDs](https://en.wikipedia.org/w/index.php?title=OBD-II_PIDs&oldid=1374011962) | CC BY-SA 4.0 | A cross-check of the data lengths and formulas of the mode 01 PIDs added for the two Toyotas (#448). |
 | [CANHunter](https://github.com/OSUSecLab/CANHunter) | None given | Which TP2.0 numbers two 2012 A7s answered on, and the names they gave. Ten of the twelve modules in the A7 profile's [`[discovery_tp20]`](profiles.md#discovery-ranges) list have their number from it (#170). The dataset itself isn't in the repo. |
 
 ## pylessard/python-can-isotp and pylessard/python-udsoncan

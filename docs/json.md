@@ -44,7 +44,7 @@ versions keep parsing: a change that would break them gets a new version, and th
 | Version | What it added |
 |---|---|
 | 1 | the first format |
-| 2 | the `diff` kinds `ObdPendingDtcNew`, `ObdPendingDtcCleared`, `ObdPermanentDtcNew`, `ObdPermanentDtcCleared`, `MilChanged` and `MonitorChanged`, and the `List` values `ObdPendingDtcs`, `ObdPermanentDtcs` and `MonitorStatus`. A `scan` from version 1 lacks the new `ecus[]` fields below, and `diff` compares nothing of them |
+| 2 | the `diff` kinds `ObdPendingDtcNew`, `ObdPendingDtcCleared`, `ObdPermanentDtcNew`, `ObdPermanentDtcCleared`, `MilChanged` and `MonitorChanged`, the `List` values `ObdPendingDtcs`, `ObdPermanentDtcs` and `MonitorStatus`, and the units `Minutes` and `Ratio`. A `scan` from version 1 lacks the new `ecus[]` fields below, and `diff` compares nothing of them |
 
 ## Field forms
 
