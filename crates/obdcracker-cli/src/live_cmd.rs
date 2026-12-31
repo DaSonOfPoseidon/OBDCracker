@@ -12,7 +12,7 @@ use obdcracker_core::obd;
 use obdcracker_core::uds;
 use obdcracker_profile::{Decode, Profile};
 use obdcracker_safety::{Policy, SupplyVoltage, VoltageCheck, VoltageThresholds};
-use obdcracker_transport::fingerprint::ReadError;
+use obdcracker_transport::fingerprint::{ReadError, id_label};
 use obdcracker_transport::live::{DidPoll, DidSample, LONGEST_INTERVAL, PollError, Poller, Sample};
 use obdcracker_transport::read_dids::DidsData;
 use obdcracker_transport::scan::PidValue;
@@ -115,7 +115,8 @@ struct Line {
 }
 
 struct CsvRow {
-    ecu: u32,
+    // The reply ID, as `id_label` shows it.
+    ecu: String,
     // The PID as two hex digits, or the DID as four.
     key: String,
     value: CsvValue,
@@ -138,7 +139,7 @@ impl CsvRow {
         };
         format!(
             "{elapsed_ms},{},{},{value},{}\n",
-            quoted(&format!("{:03X}", self.ecu)),
+            quoted(&self.ecu),
             quoted(&self.key),
             quoted(&self.unit)
         )
@@ -174,7 +175,7 @@ fn pid_lines(sample: &Sample) -> Vec<Line> {
                         .trim_end()
                         .to_owned(),
                     csv: Some(CsvRow {
-                        ecu,
+                        ecu: id_label(ecu, None),
                         key,
                         value: CsvValue::Number(*value),
                         unit: unit.to_string(),
@@ -185,7 +186,7 @@ fn pid_lines(sample: &Sample) -> Vec<Line> {
                     Line {
                         text: format!("{ecu:03X} {key} {shown}"),
                         csv: Some(CsvRow {
-                            ecu,
+                            ecu: id_label(ecu, None),
                             key,
                             value: CsvValue::Text(shown),
                             unit: String::new(),
@@ -233,13 +234,16 @@ fn did_list(dids: &[u16]) -> String {
 
 // One module's answer, each DID in the order asked, then what the reply left out or couldn't split.
 fn did_lines(sample: &DidSample, asked: &[(u16, Option<usize>)], texts: &TextDids) -> Vec<Line> {
-    let (id, name) = (sample.module.response_id, &sample.module.name);
+    let (id, name) = (
+        id_label(sample.module.response_id, sample.module.address),
+        &sample.module.name,
+    );
     let ids: Vec<u16> = asked.iter().map(|&(did, _)| did).collect();
     let found: &DidsData = match &sample.result {
         Ok(found) => found,
         Err(e) => {
             return vec![Line {
-                text: format!("{id:03X} {name} {} {}", did_list(&ids), failure(e)),
+                text: format!("{id} {name} {} {}", did_list(&ids), failure(e)),
                 csv: None,
             }];
         }
@@ -252,9 +256,9 @@ fn did_lines(sample: &DidSample, asked: &[(u16, Option<usize>)], texts: &TextDid
         if let Some((_, data)) = found.split.iter().find(|(split, _)| *split == did) {
             let shown = shown(did, data, texts);
             lines.push(Line {
-                text: format!("{id:03X} {name} {did:04X} {shown}"),
+                text: format!("{id} {name} {did:04X} {shown}"),
                 csv: Some(CsvRow {
-                    ecu: id,
+                    ecu: id.clone(),
                     key: format!("{did:04X}"),
                     value: CsvValue::Text(shown),
                     unit: String::new(),
@@ -262,7 +266,7 @@ fn did_lines(sample: &DidSample, asked: &[(u16, Option<usize>)], texts: &TextDid
             });
         } else if found.left_out.contains(&did) {
             lines.push(Line {
-                text: format!("{id:03X} {name} {did:04X} (not in the reply)"),
+                text: format!("{id} {name} {did:04X} (not in the reply)"),
                 csv: None,
             });
         } else {
@@ -272,7 +276,7 @@ fn did_lines(sample: &DidSample, asked: &[(u16, Option<usize>)], texts: &TextDid
     if !found.unsplit.is_empty() {
         lines.push(Line {
             text: format!(
-                "{id:03X} {name} {} not split, as the profile gives no length for the first [{}]",
+                "{id} {name} {} not split, as the profile gives no length for the first [{}]",
                 did_list(&unsplit),
                 hex(&found.unsplit)
             ),
@@ -692,9 +696,10 @@ fn warm_up<T: Transport>(
     if !elm || !pids.is_empty() {
         return Ok(());
     }
+    // A module with an extended address is asked for two DIDs at a time.
     let Some(poll) = polls
         .iter()
-        .find(|poll| poll.dids.len() > SINGLE_FRAME_DIDS)
+        .find(|poll| poll.module.address.is_none() && poll.dids.len() > SINGLE_FRAME_DIDS)
     else {
         return Ok(());
     };
@@ -716,7 +721,7 @@ fn dry_run<T: Transport>(transport: &mut T, timing: Timing, poller: &mut Poller)
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
-    for request in poller.pid_requests() {
+    for request in poller.pid_requests().chain(poller.did_follow_ups()) {
         if let Err(e) = transport.send(request) {
             eprintln!("{e}");
             return ExitCode::FAILURE;
@@ -961,7 +966,7 @@ mod tests {
 
     fn row(value: CsvValue, key: &str, unit: &str) -> String {
         CsvRow {
-            ecu: 0x7E8,
+            ecu: "7E8".to_owned(),
             key: key.to_owned(),
             value,
             unit: unit.to_owned(),
