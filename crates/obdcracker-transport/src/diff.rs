@@ -7,7 +7,8 @@
 //!   together: a module under another response ID or address is one removed and one added, not
 //!   changed.
 //! - The changes come in a fixed order whatever order the lists were in: ECUs by CAN ID (each
-//!   ECU's own changes together), then modules by name and CAN ID, DIDs and DTCs by their number.
+//!   ECU's own changes together), then modules by name, CAN ID and address, DIDs and DTCs by their
+//!   number.
 //! - An ECU or module on one side only is a single change; what it holds isn't listed.
 //! - A list that couldn't be read on one side ([`Change::Unreadable`]) is one change: comparing it
 //!   with a list that was read would report every entry as added or removed.

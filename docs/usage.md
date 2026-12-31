@@ -734,14 +734,15 @@ A DID's, CALID's or ECU name's text is in double quotes (`\"` and `\\` for those
   changed status (`scan`). Part and software numbers are DIDs, so they show here. The live values of mode 01 PIDs, a DTC
   count, a freeze frame and the mode 06 monitor IDs aren't compared, since they change on every run. A scan from before
   these reads (JSON schema 1) compares with a newer one without reporting them as changes.
-- **Matching:** ECUs by their reply CAN ID, and modules by name and reply CAN ID together, so a module that answers on
-  another ID is one removed and one added. An ECU or module in only one document is one line; what it holds isn't listed.
+- **Matching:** ECUs by their reply CAN ID, and modules by name, reply CAN ID and [extended
+  address](#modules-behind-an-extended-address) together, so a module that answers on another ID or address is one removed
+  and one added. An ECU or module in only one document is one line; what it holds isn't listed.
 - **A list that failed:** if a list (calibration IDs, DTCs, ...) couldn't be read in one document and was in the other, the
   line says it can't be compared (`engine DTCs can't be compared: old read, new no reply`) instead of listing every entry
   as new or cleared.
-- **Order:** the same whatever order the documents list things in: ECUs by CAN ID, then modules by name and CAN ID, and within
-  each by DID or DTC. A file that lists the same ECU, module, DID, DTC or PID twice (a hand-edited one) is an error that names
-  the file and the entry (status 2): which entry is the car's can't be told, so nothing is compared.
+- **Order:** the same whatever order the documents list things in: ECUs by CAN ID, then modules by name, CAN ID and address,
+  and within each by DID or DTC. A file that lists the same ECU, module, DID, DTC or PID twice (a hand-edited one) is an
+  error that names the file and the entry (status 2): which entry is the car's can't be told, so nothing is compared.
 - **VINs:** a VIN is shown only when it changed (`vin`: `7E8 VIN <old> → <new>`; `scan`: the F190 line). An ECU that only one
   `vin` document has is `7E8 ECU added` or `removed`, without its VIN.
 - **`sweep`:** both documents must be of the same module. A sweep that stopped early (the battery guard, a silent module)

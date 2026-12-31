@@ -351,9 +351,9 @@ assert!(diff_fingerprint(&before, &before)?.is_empty());
 # Ok::<(), DuplicateError>(())
 ```
 
-ECUs match by reply CAN ID and modules by name and reply CAN ID, and the changes come in a fixed order. A list that
-couldn't be read on one side (a calibration list that failed, say) is one `Change::Unreadable`, not every entry added or
-removed. Live PID values aren't compared. [`diff`](usage.md#diff) lists what is and the rest of the rules.
+ECUs match by reply CAN ID and modules by name, reply CAN ID and extended address, and the changes come in a fixed
+order. A list that couldn't be read on one side (a calibration list that failed, say) is one `Change::Unreadable`, not
+every entry added or removed. Live PID values aren't compared. [`diff`](usage.md#diff) lists what is and the rest of the rules.
 
 ## Crates
 
