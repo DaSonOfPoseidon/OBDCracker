@@ -4,7 +4,7 @@
 # (JTEAAAAH0RJ000000), for what follows the part number in each F18C (0s up to the reply's length, or all 0s where
 # nothing was left) and for the odometer (PID A6, 10000.0 km). Everything else is as the car sent it.
 
-# Modules (discovery, step 5 of #401).
+# Modules (discovery, step 5 of #401, and the one read of two DIDs at once from the scan with the drafted profile).
 708 22 F1 87 > 7F 22 31
 708 22 F1 88 > 7F 22 31
 708 22 F1 89 > 7F 22 31
@@ -501,6 +501,7 @@
 758/C7 22 F1 9E > 7F 22 31
 758/C7 19 01 AF > 7F 19 12
 758/C7 19 02 AF > 59 02 39
+758/C7 22 F1 8C F1 90 > 7F 22 13
 758/D3 22 F1 87 > 7F 22 31
 758/D3 22 F1 88 > 7F 22 31
 758/D3 22 F1 89 > 7F 22 31

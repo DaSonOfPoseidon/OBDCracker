@@ -4875,6 +4875,40 @@ fn a_profile_file_that_cant_be_loaded_sends_nothing() {
     }
 }
 
+// The owner's Venza, with the VIN check an explicit --profile adds.
+#[test]
+fn the_sim_venza_scans_as_its_profile() {
+    let log = temp_log("venza");
+    let run = |command: &str| {
+        let mut args = vec!["--sim", "venza", "--profile", "venza", "--audit-log"];
+        args.extend([log.to_str().unwrap(), command]);
+        let out = obdcracker(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{command}: {stderr}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let scan = run("scan");
+    for line in [
+        "758/A8 module 750/A8 DTC A620A2 confirmed, failed since clear (status 28)",
+        "7D8 module 7D0 DTC 95A387 failed since clear (status 20)",
+        "7D8 module 7D0 DTC 95DB87 failed since clear (status 20)",
+        "758/40 body control F18C 89221488020000000000",
+        "7E8 ECU name ECM-EngineControl",
+        "7EA ECU name HPCM-HybridPtCtrl",
+        "7EB ECU name BECM-B+EnergyCtrl",
+        "7ED ECU name BSCM-BrakeSystem",
+        "7EE ECU name DMCM-DriveMotorCtrl",
+    ] {
+        assert!(scan.lines().any(|got| got == line), "{line}:\n{scan}");
+    }
+    assert!(run("vin").contains("matches profile: venza"));
+    let fingerprint = run("fingerprint");
+    assert!(
+        fingerprint.contains("7ED CALID F152648P1001, F152A4832001"),
+        "{fingerprint}"
+    );
+}
+
 #[test]
 fn a_profile_that_is_neither_builtin_nor_a_file_lists_the_builtins() {
     let out = obdcracker(&["--dry-run", "--profile", "delorean", "fingerprint"]);

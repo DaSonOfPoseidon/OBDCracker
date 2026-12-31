@@ -239,6 +239,7 @@ impl SimBus {
     pub fn builtin(name: &str) -> Result<Self, FixtureError> {
         let fixture = match name {
             "a7" => include_str!("../fixtures/a7.toml"),
+            "venza" => include_str!("../fixtures/venza.toml"),
             _ => return Err(ProfileError::UnknownBuiltin(name.to_owned()).into()),
         };
         Self::new(&Profile::builtin(name)?, fixture)
