@@ -170,7 +170,7 @@ fn pid_lines(sample: &Sample) -> Vec<Line> {
             let key = format!("{pid:02X}");
             lines.push(match reading {
                 Ok(PidValue::Quantity { value, unit }) => Line {
-                    // A count has no unit, so no trailing space either.
+                    // A count or a ratio has no unit, so no trailing space either.
                     text: format!("{ecu:03X} {key} {value} {unit}")
                         .trim_end()
                         .to_owned(),

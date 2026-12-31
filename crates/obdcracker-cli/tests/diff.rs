@@ -240,7 +240,7 @@ fn a_scan_reports_dtcs_and_answers_but_not_live_values_and_never_an_unchanged_vi
 fn a_scan_from_before_the_new_reads_compares_with_one_after_them() {
     let scratch = Scratch::new("scan-schema-1");
     let new = sim(&["scan"]);
-    assert_eq!(new["schema"], 2);
+    assert_eq!(new["schema"], 3);
     // What schema 1 wrote: no MIL or monitors, pending and permanent DTCs, freeze frame or mode 06.
     let mut old = new.clone();
     old["schema"] = json!(1);
@@ -556,7 +556,7 @@ fn json_prints_the_changes_in_the_usual_envelope() {
     assert_eq!(
         document,
         json!({
-            "schema": 2,
+            "schema": 3,
             "command": "diff",
             "obdcracker": env!("CARGO_PKG_VERSION"),
             "result": {
@@ -678,7 +678,7 @@ fn a_schema_this_build_doesnt_read_is_refused() {
     let scratch = Scratch::new("schema");
     let good = sim(&["vin"]);
     let good_path = scratch.document("good.json", &good);
-    for schema in [json!(0), json!(3), json!(u32::MAX), json!(-1), json!("1")] {
+    for schema in [json!(0), json!(4), json!(u32::MAX), json!(-1), json!("1")] {
         let mut bad = good.clone();
         bad["schema"] = schema.clone();
         let path = scratch.document("bad.json", &bad);
@@ -686,10 +686,10 @@ fn a_schema_this_build_doesnt_read_is_refused() {
         refused(&scratch, &good_path, &path, "bad.json");
     }
     let mut bad = good.clone();
-    bad["schema"] = json!(3);
+    bad["schema"] = json!(4);
     refused(
         &scratch,
-        &scratch.document("v3.json", &bad),
+        &scratch.document("v4.json", &bad),
         &good_path,
         "isn't one this build reads",
     );

@@ -78,27 +78,44 @@ fn quantity(bus: &mut SimBus, target: Target, pid: u8) -> (f32, Unit) {
 fn mode_01_formulas_hold_at_both_ends_of_their_range() {
     use Unit::{
         Celsius, Count, Degrees, GramsPerSecond, Kilometres, KilometresPerHour, Kilopascals,
-        LitresPerHour, NewtonMetres, Percent, Rpm, Seconds, Volts,
+        LitresPerHour, Minutes, NewtonMetres, Percent, Ratio, Rpm, Seconds, Volts,
     };
     #[rustfmt::skip]
     let expected = [
         (0x04, (0.0, Percent), (100.0, Percent)),
         (0x05, (-40.0, Celsius), (215.0, Celsius)),
+        (0x06, (-100.0, Percent), (99.218_75, Percent)),
+        (0x07, (99.218_75, Percent), (-100.0, Percent)),
+        (0x08, (-100.0, Percent), (99.218_75, Percent)),
+        (0x09, (99.218_75, Percent), (-100.0, Percent)),
         (0x0C, (16383.75, Rpm), (0.0, Rpm)),
         (0x0D, (255.0, KilometresPerHour), (0.0, KilometresPerHour)),
+        (0x0E, (-64.0, Degrees), (63.5, Degrees)),
         (0x0F, (215.0, Celsius), (-40.0, Celsius)),
         (0x10, (655.35, GramsPerSecond), (0.0, GramsPerSecond)),
         (0x11, (100.0, Percent), (0.0, Percent)),
         (0x1F, (65535.0, Seconds), (0.0, Seconds)),
         (0x21, (65535.0, Kilometres), (0.0, Kilometres)),
+        (0x2E, (100.0, Percent), (0.0, Percent)),
         (0x30, (255.0, Count), (0.0, Count)),
         (0x33, (255.0, Kilopascals), (0.0, Kilopascals)),
         (0x3C, (6513.5, Celsius), (-40.0, Celsius)),
         (0x42, (65.535, Volts), (0.0, Volts)),
+        (0x43, (25700.0, Percent), (0.0, Percent)),
+        (0x44, (65535.0 / 32768.0, Ratio), (0.0, Ratio)),
+        (0x47, (0.0, Percent), (100.0, Percent)),
+        (0x48, (100.0, Percent), (0.0, Percent)),
+        (0x4B, (0.0, Percent), (100.0, Percent)),
+        (0x4D, (65535.0, Minutes), (0.0, Minutes)),
+        (0x4E, (0.0, Minutes), (65535.0, Minutes)),
+        (0x53, (327.675, Kilopascals), (0.0, Kilopascals)),
+        (0x5B, (0.0, Percent), (100.0, Percent)),
         (0x5D, (-210.0, Degrees), (65535.0 / 128.0 - 210.0, Degrees)),
         (0x5E, (3276.75, LitresPerHour), (0.0, LitresPerHour)),
         (0x61, (-125.0, Percent), (130.0, Percent)),
         (0x63, (65535.0, NewtonMetres), (0.0, NewtonMetres)),
+        (0x8E, (130.0, Percent), (-125.0, Percent)),
+        (0xA6, (429_496_729.5, Kilometres), (0.0, Kilometres)),
     ];
     let mut bus = bus();
     for (pid, engine, transmission) in expected {
@@ -132,7 +149,7 @@ fn mode_01_every_pid_has_0x00_in_one_module_and_0xff_in_the_other() {
         assert_eq!(end(&engine), !end(&transmission), "PID {pid:02X}");
         checked += 1;
     }
-    assert_eq!(checked, 17);
+    assert_eq!(checked, 34);
 }
 
 #[test]
@@ -174,8 +191,9 @@ fn mode_01_bitmaps_chain_to_exactly_the_listed_pids() {
     assert_eq!(
         supported,
         [
-            0x04, 0x05, 0x0C, 0x0D, 0x0F, 0x10, 0x11, 0x1F, 0x21, 0x30, 0x33, 0x3C, 0x42, 0x5D,
-            0x5E, 0x61, 0x63, 0xFF
+            0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x1F, 0x21,
+            0x2E, 0x30, 0x33, 0x3C, 0x42, 0x43, 0x44, 0x47, 0x48, 0x4B, 0x4D, 0x4E, 0x53, 0x5B,
+            0x5D, 0x5E, 0x61, 0x63, 0x8E, 0xA6, 0xFF
         ]
     );
 }

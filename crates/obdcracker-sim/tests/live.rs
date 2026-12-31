@@ -188,6 +188,45 @@ fn seven_known_pids_are_two_requests_and_each_is_read() {
     assert_eq!(sample.pids[&TRANSMISSION][6].1, rpm(1.0));
 }
 
+// The Camry's bytes (#448), and a made-up odometer. PID 13 isn't decoded.
+#[test]
+fn pids_of_one_two_and_four_bytes_share_a_request_next_to_a_raw_one() {
+    let fixture = r#"
+[[ecu]]
+module = "engine"
+
+[ecu.obd.pids]
+"06" = "85"
+"0E" = "82"
+"13" = "03"
+"2E" = "00"
+"43" = "00 33"
+"4E" = "02 48"
+"A6" = "00 01 E2 40"
+"#;
+    let mut bus = SimBus::new(&Profile::from_toml(PROFILE).unwrap(), fixture).unwrap();
+    let pids = [0x06, 0x43, 0x13, 0xA6, 0x0E, 0x4E, 0x2E];
+    let mut poller = Poller::new(&Policy::read_only(), &pids, Vec::new()).unwrap();
+    let sample = poller.poll(&mut bus, TIMING).unwrap();
+    assert_eq!(
+        sent(&bus)[sent(&bus).len() - 2..],
+        ["7DF 01 06 43 A6 0E 4E 2E", "7DF 01 13"]
+    );
+    let quantity = |value, unit| Ok(PidValue::Quantity { value, unit });
+    assert_eq!(
+        sample.pids[&ENGINE],
+        [
+            (0x06, quantity(3.906_25, Unit::Percent)),
+            (0x43, quantity(20.0, Unit::Percent)),
+            (0x13, Ok(PidValue::Raw(vec![0x03]))),
+            (0xA6, quantity(12345.6, Unit::Kilometres)),
+            (0x0E, quantity(1.0, Unit::Degrees)),
+            (0x4E, quantity(584.0, Unit::Minutes)),
+            (0x2E, quantity(0.0, Unit::Percent)),
+        ]
+    );
+}
+
 #[test]
 fn the_pid_requests_are_the_broadcasts_a_poll_sends_once_every_pid_is_listed() {
     // Seven known PIDs go six to a request, and an unknown one (0x13, which this crate doesn't

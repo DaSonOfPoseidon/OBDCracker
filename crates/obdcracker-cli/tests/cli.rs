@@ -2947,7 +2947,7 @@ mod json {
         assert!(stdout.ends_with('\n'), "{stdout}");
         assert_eq!(stdout.lines().count(), 1, "{stdout}");
         let document: Value = serde_json::from_str(&stdout).unwrap();
-        assert_eq!(document["schema"], 2, "{stdout}");
+        assert_eq!(document["schema"], 3, "{stdout}");
         assert_eq!(document["command"], command, "{stdout}");
         assert_eq!(document["obdcracker"], env!("CARGO_PKG_VERSION"));
         assert_eq!(document.as_object().unwrap().len(), 4, "{stdout}");
@@ -4898,6 +4898,11 @@ fn the_sim_venza_scans_as_its_profile() {
         "7EB ECU name BECM-B+EnergyCtrl",
         "7ED ECU name BSCM-BrakeSystem",
         "7EE ECU name DMCM-DriveMotorCtrl",
+        "7E8 PID 0E 5 °",
+        "7E8 PID 44 1.0005798",
+        "7E8 PID 4E 272 min",
+        "7EA PID 5B 47.843136 %",
+        "7EA PID A6 10000 km",
     ] {
         assert!(scan.lines().any(|got| got == line), "{line}:\n{scan}");
     }
@@ -5254,7 +5259,7 @@ extended_address = 0x5F
                 ("camera".into(), Some("40".into())),
             ]
         );
-        assert_eq!(document["schema"], 2);
+        assert_eq!(document["schema"], 3);
     }
 
     #[test]

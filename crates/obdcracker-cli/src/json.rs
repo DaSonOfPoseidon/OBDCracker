@@ -14,7 +14,7 @@ use crate::BUILD;
 
 // Raised on any change a reader of the version before could misread. A reader refuses a version
 // above the one it knows.
-pub(crate) const SCHEMA: u32 = 2;
+pub(crate) const SCHEMA: u32 = 3;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(try_from = "RawEnvelope<T>")]
@@ -155,7 +155,7 @@ mod tests {
             assert_eq!((read.schema, read.command.as_str()), (schema, "ports"));
             assert_eq!(read.result.ports, ["/dev/ttyUSB0"]);
         }
-        assert_eq!(SCHEMA, 2);
+        assert_eq!(SCHEMA, 3);
     }
 
     #[test]

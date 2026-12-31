@@ -3424,7 +3424,7 @@ fn print_scan(found: &Scan, profile: Option<&Profile>) {
                 for (pid, value) in pids {
                     match value {
                         Ok(PidValue::Quantity { value, unit }) => {
-                            // A count has no unit, so no trailing space either.
+                            // A count or a ratio has no unit, so no trailing space either.
                             println!(
                                 "{}",
                                 format!("{id:03X} PID {pid:02X} {value} {unit}").trim_end()

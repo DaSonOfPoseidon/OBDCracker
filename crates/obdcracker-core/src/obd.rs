@@ -57,7 +57,8 @@ pub fn current_data_multi<'a>(pids: &[u8], buf: &'a mut [u8; 7]) -> Option<&'a [
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
-    /// Percent, 0 to 100.
+    /// Percent. Not limited to 0 to 100: a fuel trim or a torque can be negative, and absolute
+    /// load can pass 100.
     Percent,
     /// Degrees Celsius.
     Celsius,
@@ -83,6 +84,10 @@ pub enum Unit {
     LitresPerHour,
     /// Newton metres.
     NewtonMetres,
+    /// Minutes.
+    Minutes,
+    /// A ratio with no unit, such as the air-fuel equivalence ratio (lambda).
+    Ratio,
 }
 
 impl fmt::Display for Unit {
@@ -96,11 +101,12 @@ impl fmt::Display for Unit {
             Self::GramsPerSecond => "g/s",
             Self::Seconds => "s",
             Self::Kilometres => "km",
-            Self::Count => "",
+            Self::Count | Self::Ratio => "",
             Self::Kilopascals => "kPa",
             Self::Degrees => "°",
             Self::LitresPerHour => "L/h",
             Self::NewtonMetres => "Nm",
+            Self::Minutes => "min",
         })
     }
 }
@@ -176,9 +182,13 @@ fn decode_pid(pid: u8, data: &[u8]) -> Option<(usize, Value<'static>)> {
             let bytes = data.get(..4)?.try_into().ok()?;
             (4, Value::Supported(SupportedPids::new(pid, bytes)))
         }
-        0x04 | 0x11 | 0x45 | 0x49 | 0x4A | 0x4C => {
+        0x04 | 0x11 | 0x2E | 0x45 | 0x47..=0x4C | 0x5B => {
             (1, quantity(byte(0)? * 100.0 / 255.0, Unit::Percent))
         }
+        // SAE J1979 adds a second byte to 0x06 to 0x09 only for an engine with a bank 3 or 4,
+        // which isn't decoded here: such a reply reads as an error.
+        0x06..=0x09 => (1, quantity(byte(0)? * 100.0 / 128.0 - 100.0, Unit::Percent)),
+        0x0E => (1, quantity(byte(0)? / 2.0 - 64.0, Unit::Degrees)),
         0x05 | 0x0F | 0x46 | 0x5C => (1, quantity(byte(0)? - 40.0, Unit::Celsius)),
         0x0C => (2, quantity(word()? / 4.0, Unit::Rpm)),
         0x0D => (1, quantity(byte(0)?, Unit::KilometresPerHour)),
@@ -189,10 +199,21 @@ fn decode_pid(pid: u8, data: &[u8]) -> Option<(usize, Value<'static>)> {
         0x0B | 0x33 => (1, quantity(byte(0)?, Unit::Kilopascals)),
         0x3C | 0x3E => (2, quantity(word()? / 10.0 - 40.0, Unit::Celsius)),
         0x42 => (2, quantity(word()? / 1000.0, Unit::Volts)),
+        0x43 => (2, quantity(word()? * 100.0 / 255.0, Unit::Percent)),
+        0x44 => (2, quantity(word()? / 32768.0, Unit::Ratio)),
+        0x4D | 0x4E => (2, quantity(word()?, Unit::Minutes)),
+        0x53 => (2, quantity(word()? / 200.0, Unit::Kilopascals)),
         0x5D => (2, quantity(word()? / 128.0 - 210.0, Unit::Degrees)),
         0x5E => (2, quantity(word()? / 20.0, Unit::LitresPerHour)),
-        0x61 | 0x62 => (1, quantity(byte(0)? - 125.0, Unit::Percent)),
+        0x61 | 0x62 | 0x8E => (1, quantity(byte(0)? - 125.0, Unit::Percent)),
         0x63 => (2, quantity(word()?, Unit::NewtonMetres)),
+        0xA6 => {
+            // An f32 can't hold every tenth past 16,777,216. The first three bytes add up
+            // exactly, so only the last one and the division round: at most one step from the
+            // nearest f32.
+            let tenths = word()? * 65536.0 + byte(2)? * 256.0 + byte(3)?;
+            (4, quantity(tenths / 10.0, Unit::Kilometres))
+        }
         _ => return None,
     };
     Some(decoded)
