@@ -63,7 +63,7 @@ what the descriptor positions mean is Audi's, so a pattern would be a guess.
 | `vag_address` | The VAG diagnostic address (`01` engine, `19` gateway), on VAG cars only. Unique. |
 | `request_id`, `response_id` | The 11-bit CAN IDs requests go to and the module answers on. Both in 0x700..=0x7FF and not the OBD-II broadcast 0x7DF. A CAN ID may be shared only by modules that each have an `extended_address`, all different. |
 | `protocol` | `uds` (ISO 14229 on ISO-TP), `kwp2000` (ISO 14230 on ISO-TP) or `tp20` (VW TP2.0 transport with KWP2000). Nothing reads a `kwp2000` module yet; a `tp20` module can be read through `tp20::ChannelSession` (#142), but scan doesn't read the profile's `tp20` modules yet (#170). The simulator only simulates `uds` modules from a fixture. |
-| `extended_address` | The sub-address byte for ISO-TP extended addressing, if the module uses it. 0x01 to 0x07 and 0x10 to 0x1F are refused ([why](safety.md#addressing)). A policy narrowed to the profile reaches the module only with this byte. The raw CAN backends, the simulator and the [ELM327/STN driver](elm327.md#sub-addressed-modules) can send to it; the CLI can't yet (#112). |
+| `extended_address` | The sub-address byte for ISO-TP extended addressing, if the module uses it. 0x01 to 0x07 and 0x10 to 0x1F are refused ([why](safety.md#addressing)). A policy narrowed to the profile reaches the module only with this byte. The raw CAN backends, the simulator and the [ELM327/STN driver](elm327.md#sub-addressed-modules) can send to it, and the [commands read it](usage.md#modules-behind-an-extended-address). Discovery doesn't look for such modules (#112). |
 | `[[module.did]]` | The data identifiers the module can read beyond the standard ones. |
 | `[[module.dtc]]` | The manufacturer's names for some of the module's DTCs ([below](#dtc-names)). |
 
@@ -209,10 +209,16 @@ from an audit log. A draft is a starting point to review: it holds only what tha
 
 - **A reply counts only if it answers the last request** logged before it. Flow control frames aren't requests, and
   `7F <service> 78` (response pending) keeps the request open.
-- **Modules** are the request and reply IDs that answered a UDS read (`22` or `19`). Left out, with a note: an ID used
-  by more than one such pairing (in either role), an ID outside 0x700..0x7FF or 0x7DF, a module that answered only
-  OBD-II, and 29-bit and TP2.0 frames. `7E0` is named `engine` and `7E1` `transmission`, which `fingerprint` looks up;
-  the others are `module XXX` by request ID.
+- **Modules** are the request and reply IDs, with the extended address where there is one, that answered a UDS read
+  (`22` or `19`) from that address. Left out, with a note: an ID used by more than one such pairing (in either role), an
+  ID outside 0x700..0x7FF or 0x7DF, a module that answered only OBD-II, and 29-bit and TP2.0 frames. `7E0` is named
+  `engine` and `7E1` `transmission`, which `fingerprint` looks up; the others are `module XXX` by request ID, and
+  `module XXX/AA` behind the extended address `AA`.
+- **Extended addresses:** pairings that each have one may share a request and reply ID, or a reply ID, if their
+  addresses differ. They are left out if their addresses match, if one's request ID is the other's reply ID, or if one
+  request ID has two reply IDs. A pairing without an address is left out if any request or reply with one used its
+  request or reply ID, so it isn't taken for a module behind it. Requests to an address the policy refuses
+  ([0x01 to 0x07 and 0x10 to 0x1F](safety.md#addressing)) are skipped, with a note.
 - **Protocol:** `uds` when a `22` or `19` got a positive reply or a refusal other than `11` (service not supported).
   `kwp2000` when `11` is all they got, which a comment marks unconfirmed.
 - **DIDs** are those read one at a time and answered. A read of several DIDs shows the module speaks UDS but gives no
@@ -229,9 +235,7 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   A malformed VIN is ignored with a note; 17 of one filler byte, which means no VIN is stored, lists the DID.
 - **No values:** no serial number, coding or other data from the car is in the draft. Names come from ISO 14229-1, else
   `DID XXXX`.
-- **Not drafted:** discovery ranges, the gateway list, VAG addresses, DTC names, extended data layouts and modules with
-  an extended address. A note names each address the log's requests went to, and a module on an ID one of them used is
-  left out, so it isn't taken for the plain one.
+- **Not drafted:** discovery ranges, the gateway list, VAG addresses, DTC names and extended data layouts.
 
 ## Importing an OBDb signalset
 
@@ -272,8 +276,7 @@ credits it, and none of it is in this repo.
   request ID, with the extended address after it where there is one (`module 750 2A`).
 - **Not drafted:** discovery ranges, `[vin]`, the gateway list, VAG addresses, DTC names and extended data layouts.
 
-No command reads a module with an extended address (#112: the library's transports can send to one, the commands
-don't yet) or a `kwp2000` one yet: `scan` skips both, and `fingerprint` refuses a profile whose
+No command reads a `kwp2000` module yet: `scan` skips it, and `fingerprint` refuses a profile whose
 `engine` or `transmission` is one. An engine or transmission listed as `kwp2000` may still
 answer UDS identification reads; change its `protocol` to `uds` to try it.
 

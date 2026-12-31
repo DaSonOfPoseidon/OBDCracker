@@ -298,7 +298,11 @@ fn watch(adapter: &mut impl Transport) -> Result<(), Box<dyn std::error::Error>>
   doesn't support it. An ECU that sent nothing has no entry.
 - **DIDs.** Each `DidPoll` is one module and its DIDs (at most `read_dids::MAX_DIDS`, none twice), with the data length
   where the profile gives one. A module's DIDs are one `22` request, split as `read_dids` does, and come back as
-  `DidsData`: bytes, which you show as text or hex as the profile says. A module is named once per poller. An ELM327
+  `DidsData`: bytes, which you show as text or hex as the profile says. A module is named once per poller, and so is a
+  request ID with its extended address. A module with one (`UdsModule::address`) is asked for two DIDs a request (6
+  bytes, the most an ELM327 sends it), and a DID with no length ends its request. A request refused with NRC 0x31
+  leaves its DIDs out (all of them refused so is the module's error), and any other failure ends the module's requests.
+  `Poller::did_follow_ups` lists each module's requests after its first without sending anything. An ELM327
   sends a request over 7 bytes (4 or more DIDs) only once an earlier request has shown that it echoes each character,
   which a poll's PID request does; a poller of DIDs alone must send a shorter request first.
 - **Late replies.** A request nobody answers may only be answered late, and a reply gives no sign of which poll it

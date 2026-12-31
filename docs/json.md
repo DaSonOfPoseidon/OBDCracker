@@ -56,6 +56,7 @@ different value.
 | Bytes | upper-case hex pairs, one space between, empty for none | `"1A 2A 40"`, `""` |
 | CAN ID | 3 upper-case hex digits up to 7FF, or 8 from 00000800 to 1FFFFFFF (an ID is written in the first form if it fits) | `"7E8"`, `"17FE0010"` |
 | DID | 4 upper-case hex digits | `"F187"` |
+| A module's extended address, `address` beside its `request_id` or `response_id` | 2 upper-case hex digits; the field is left out for a module without one | `"2A"` |
 | PID, and a bare byte such as a status or an NRC | 2 upper-case hex digits | `"0C"`, `"31"` |
 | OBD-II DTC | the J2012 text | `"P0401"` |
 | UDS DTC | 6 upper-case hex digits, as `dtc` takes it | `"0016A0"` |
@@ -364,8 +365,8 @@ that couldn't be read is `{"error": ...}`, as above.
 | `UdsDtcStatusChanged` | `module`, `dtc`, `old`, `new` (statuses) |
 | `Unreadable` | `scope`, `list`, `old`, `new`: a list that failed in one or both documents, with the errors differing |
 
-`module` is `{"name": ..., "response_id": ...}`. `scope` is `{"kind": "Ecu", "source": ...}` or
-`{"kind": "Module", "name": ..., "response_id": ...}`. `list` is `Calids`, `Cvns`, `ObdPids`, `ObdInfo`, `ObdDtcs`,
+`module` is `{"name": ..., "response_id": ...}`, with `address` for a module with an extended address. `scope` is
+`{"kind": "Ecu", "source": ...}` or `{"kind": "Module", "name": ..., "response_id": ...}`, with `address` likewise. `list` is `Calids`, `Cvns`, `ObdPids`, `ObdInfo`, `ObdDtcs`,
 `ObdPendingDtcs`, `ObdPermanentDtcs`, `MonitorStatus`, `UdsDtcs` or `Dids`, and `old` and `new` are each the error that list failed with, or `null` if it was read.
 A kind added later raises the schema version, like any new variant.
 
