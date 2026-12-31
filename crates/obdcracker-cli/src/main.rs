@@ -144,7 +144,8 @@ struct Cli {
     /// The vehicle profile that gives module addresses: a built-in one by name (a7, venza), else a
     /// profile file (docs/profiles.md) [default: the --sim profile, else the OBD-II engine and
     /// transmission IDs]. Before `fingerprint`, `scan`, `sweep`, `read-dids`, `read-local`, `dtc`
-    /// and `live`, the car's VIN is read and checked against the profile (see --ignore-vin-mismatch)
+    /// and `live`, the car's VIN is read and checked against the profile (see
+    /// --ignore-vin-mismatch)
     #[arg(long, value_name = "PROFILE",
           value_parser = OsStringValueParser::new().try_map(|given| load_profile(&given)))]
     profile: Option<ChosenProfile>,
@@ -170,16 +171,16 @@ struct Cli {
 
     /// Go on although the car's VIN isn't the one --profile fits, or couldn't be read. Before
     /// `fingerprint`, `scan`, `sweep`, `read-dids`, `read-local`, `dtc` and `live`, a given
-    /// --profile makes the tool read the VIN (mode 09 PID 02) and stop when it doesn't match, when no ECU gives one,
-    /// or when ECUs give different ones. The mismatch is still printed, as a warning
+    /// --profile makes the tool read the VIN (mode 09 PID 02) and stop when it doesn't match, when
+    /// no ECU gives one, or when ECUs give different ones. The mismatch is still printed, as a
+    /// warning
     #[arg(long, requires = "profile")]
     ignore_vin_mismatch: bool,
 
     /// Print one JSON document on stdout instead of text (docs/json.md), for `vin`, `fingerprint`,
     /// `scan`, `sweep`, `read-dids`, `read-local`, `dtc`, `adapter` and `ports`, and for the changes
-    /// `diff`
-    /// finds. Notes and warnings stay on stderr. Not with --dry-run, which prints the frames it
-    /// would send, or `update`
+    /// `diff` finds. Notes and warnings stay on stderr. Not with --dry-run, which prints the frames
+    /// it would send, or `update`
     #[arg(long, conflicts_with = "dry_run")]
     json: bool,
 

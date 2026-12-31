@@ -13,9 +13,9 @@ obdcracker --json fingerprint > fingerprint.json
   battery voltage, the Wi-Fi adapter warning, `using the adapter on <port>`, a sweep's progress, `scan`'s discovery and
   TP2.0 lines and its gateway list) stay on stderr, so it is safe to pipe.
 - **Exit status is the text mode's.** A command that reads something and then fails still prints its document, and
-  exits 1 as before: `fingerprint` and `scan` with nothing answering print an empty result, `sweep` stopped early prints
-  what it found with `stop` set, `read-dids`, `read-local` and `dtc` print the refusals, and `vin` where every reply was refused prints
-  `[]`. Check the status as well as the document.
+  exits 1 as before: `fingerprint` and `scan` with nothing answering print an empty result, `sweep` or `read-local`
+  stopped early prints what it found with `stop` set, `read-dids`, `read-local` and `dtc` print the refusals, and `vin`
+  where every reply was refused prints `[]`. Check the status as well as the document.
 - **A fatal error prints no document.** An error before there is a result (a bad argument, an adapter that can't be
   opened or fails, nothing to read, `vin` with no ECU answering) prints its text on stderr, exits non-zero and writes
   nothing to stdout.
