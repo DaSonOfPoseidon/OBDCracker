@@ -71,7 +71,7 @@ fn modules_answer_what_the_car_answered() {
             .iter()
             .find(|m| m.response_id == exchange.source && m.extended_address == exchange.address)
             .unwrap();
-        // The sim only simulates UDS modules.
+        // The fixture lists none of the Venza's kwp2000 modules.
         if module.protocol != ModuleProtocol::Uds {
             continue;
         }

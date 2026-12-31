@@ -26,6 +26,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use obdcracker_core::response::Nrc;
 use obdcracker_core::tp20::{self, Channel};
 use obdcracker_core::{obd, response, uds};
 use obdcracker_profile::{Decode, Profile, ProfileError, Protocol, STANDARD_DIDS, standard_decode};
@@ -50,7 +51,7 @@ pub enum FixtureError {
     UnknownModule(String),
     /// The fixture lists a module twice.
     DuplicateModule(String),
-    /// The module can't be simulated yet: only UDS modules can.
+    /// A `[[ecu]]` names a VW TP2.0 module: [`SimBus::add_tp20`] simulates those.
     UnsupportedModule(String),
     /// A value doesn't fit its format, such as a VIN that isn't 17 characters.
     Value(String),
@@ -75,7 +76,7 @@ impl fmt::Display for FixtureError {
             Self::UnknownModule(name) => write!(f, "the profile has no module named {name}"),
             Self::DuplicateModule(name) => write!(f, "module {name} is listed twice"),
             Self::UnsupportedModule(name) => {
-                write!(f, "module {name}: only UDS modules can be simulated")
+                write!(f, "module {name}: a fixture can't simulate a TP2.0 module")
             }
             Self::Value(message) => write!(f, "invalid fixture value: {message}"),
             Self::NotObd(name) => write!(
@@ -113,6 +114,8 @@ const DEFAULT_SUPPLY: SupplyVoltage = SupplyVoltage::Known { millivolts: 12_600 
 /// An `[[obd_ecu]]` also answers OBD-II requests to its own request ID, says nothing to other
 /// services, and goes by the name `obd` and that ID, such as `obd 7E0`.
 /// A request to an ID no module listens on gets no reply.
+/// A module the profile marks `kwp2000` answers its `[[ecu.raw]]` entries and OBD-II data, and
+/// refuses every other request with its `refuses_with` code, `0x11` when it gives none.
 /// A module with an extended address hears only requests to its ID with that address
 /// ([`Target::PhysicalExtended`]), its replies carry the address, and it never answers the
 /// broadcast.
@@ -148,12 +151,13 @@ impl SimBus {
             let module = profile
                 .module(&spec.module)
                 .ok_or_else(|| FixtureError::UnknownModule(spec.module.clone()))?;
-            if module.protocol != Protocol::Uds {
+            if module.protocol == Protocol::Tp20 {
                 return Err(FixtureError::UnsupportedModule(spec.module));
             }
             if ecus.iter().any(|ecu| ecu.name == spec.module) {
                 return Err(FixtureError::DuplicateModule(spec.module));
             }
+            let refuses_with = spec.refusal(module.protocol)?;
             let dids = spec.dids()?;
             for did in &dids {
                 let def = module.dids.iter().find(|d| d.id == did.id);
@@ -212,8 +216,12 @@ impl SimBus {
                 obd,
                 obd_only: false,
                 dids,
-                dtc: spec.dtc_service()?,
-                raw: spec.raw()?,
+                dtc: match refuses_with {
+                    Some(_) => fixture::DtcService::none(),
+                    None => spec.dtc_service()?,
+                },
+                raw: spec.raw(module.protocol)?,
+                refuses_with: refuses_with.map(Nrc::from),
                 session: Session::Default,
                 fault: None,
                 s3: ecu::S3_DEFAULT,
@@ -500,6 +508,7 @@ fn obd_only_ecu(
         // Never read: an OBD-II-only ECU says nothing to `19`.
         dtc: fixture::DtcService::none(),
         raw: Vec::new(),
+        refuses_with: None,
         session: Session::Default,
         fault: None,
         s3: ecu::S3_DEFAULT,

@@ -1,7 +1,7 @@
 # JSON output
 
-`--json` makes `vin`, `fingerprint`, `scan`, `sweep`, `read-dids`, `dtc`, `adapter` and `ports` print one JSON document
-on stdout instead of text, and `diff` print the changes it finds between two of them. The data is the library's own result types ([`obdcracker-transport`](library.md#json),
+`--json` makes `vin`, `fingerprint`, `scan`, `sweep`, `read-dids`, `read-local`, `dtc`, `adapter` and `ports` print one
+JSON document on stdout instead of text, and `diff` print the changes it finds between two of them. The data is the library's own result types ([`obdcracker-transport`](library.md#json),
 `serde` feature), so a program importing the crates reads the same values.
 
 ```sh
@@ -14,8 +14,9 @@ obdcracker --json fingerprint > fingerprint.json
   TP2.0 lines and its gateway list) stay on stderr, so it is safe to pipe.
 - **Exit status is the text mode's.** A command that reads something and then fails still prints its document, and
   exits 1 as before: `fingerprint` and `scan` with nothing answering print an empty result, `sweep` stopped early prints
-  what it found with `stop` set, `read-dids` and `dtc` print the refusals, and `vin` where every reply was refused prints
-  `[]`. Check the status as well as the document.
+  what it found with `stop` set, `read-dids` and `dtc` print the refusals, `read-local` prints its reads when no request
+  got data or the adapter failed, and `vin` where every reply was refused prints `[]`. Check the status as well as the
+  document. `read-local` exits 0 when silence or a busy module stopped it after it got data, so check its `stop` too.
 - **A fatal error prints no document.** An error before there is a result (a bad argument, an adapter that can't be
   opened or fails, nothing to read, `vin` with no ECU answering) prints its text on stderr, exits non-zero and writes
   nothing to stdout.
@@ -31,7 +32,7 @@ obdcracker --json fingerprint > fingerprint.json
 | Field | Meaning |
 |---|---|
 | `schema` | The document format's version, a whole number from 1 |
-| `command` | The command that printed it: `vin`, `fingerprint`, `scan`, `sweep`, `read-dids`, `dtc`, `adapter`, `ports` or `diff` |
+| `command` | The command that printed it: `vin`, `fingerprint`, `scan`, `sweep`, `read-dids`, `read-local`, `dtc`, `adapter`, `ports` or `diff` |
 | `obdcracker` | The version of the build that printed it |
 | `result` | The command's result, below |
 
@@ -321,6 +322,29 @@ doesn't support them (a list of DID strings, in request order; a document from b
 reads). `unsplit` is the bytes from the first DID in the reply whose length the profile doesn't give, as the module sent
 them, empty when every DID was split or left out; the DIDs after that one aren't in `left_out`.
 
+### `read-local`
+
+```json
+{
+  "module": {"name": "combination", "request_id": "7B0", "response_id": "7B8"},
+  "local": {
+    "reads": [
+      {"request": "1A 88", "data": {"value": "88 41 42"}, "out_of_step": false},
+      {"request": "21 01", "data": {"error": "NoReply"}, "out_of_step": false},
+      {"request": "21 02", "data": {"error": "NoReply"}, "out_of_step": false}
+    ],
+    "stop": "Silent",
+    "not_read": ["18 00 FF 00"]
+  }
+}
+```
+
+`reads` is each request that got a result, in the order sent. `request` is its bytes (`1A xx`, `21 xx` or
+`18 00 FF 00`), and `data` is what [`read-local`](usage.md#read-local) shows in brackets, or the error. `out_of_step` is
+whether the reply may be the late answer to an earlier request. `stop` is `null` when every request got a result, else
+`"Silent"` (two requests in a row got no reply), `"Busy"` (NRC 0x21) or `{"Adapter": <adapter error>}`. `not_read` is the
+requests with no result; after an adapter failure the first of them may have been sent.
+
 ### `diff`
 
 What [`obdcracker diff`](usage.md#diff) found between two documents of one command, not read back by it:
@@ -410,7 +434,7 @@ fields the text output [splits extended data](usage.md#split-extended-data) into
 With the `serde` feature, the result types implement `Serialize` and `Deserialize` with the forms above. The `result`
 of `fingerprint` is a `transport::fingerprint::Fingerprint` and that of `scan` a `transport::scan::Scan`. The others
 wrap one: `sweep`'s `sweep` is a `transport::sweep::Sweep`, `read-dids`' `read` is a `Result<DidsData, ReadError>`
-(`transport::read_dids`), `dtc`'s `detail` is a `transport::dtc::DtcDetail` and `adapter`'s `adapter` a
+(`transport::read_dids`), `read-local`'s `local` is a `transport::read_local::LocalReads`, `dtc`'s `detail` is a `transport::dtc::DtcDetail` and `adapter`'s `adapter` a
 `transport::elm::AdapterInfo`. `diff`'s `changes` are `transport::diff::Change`s, which implement `Serialize` only.
 `transport::json` has the `with` modules for a type of your own that holds a byte
 string, a CAN ID, a DID or a result. See [using it as a library](library.md#json).

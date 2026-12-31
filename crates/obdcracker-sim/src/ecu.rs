@@ -89,6 +89,9 @@ pub struct Ecu {
     pub(crate) dids: Vec<Did>,
     pub(crate) dtc: DtcService,
     pub(crate) raw: Vec<RawReply>,
+    // The code it refuses every request with that its raw replies and OBD-II data don't answer,
+    // if it takes no UDS service.
+    pub(crate) refuses_with: Option<Nrc>,
     pub(crate) session: Session,
     pub(crate) fault: Option<Fault>,
     pub(crate) s3: Duration,
@@ -221,9 +224,15 @@ impl Ecu {
                 Some(obd) if obd.supports(sid) => obd.answer(sid, data).into_iter().collect(),
                 // A module without OBD-II stays out of broadcast requests.
                 None if functional => Vec::new(),
-                _ => one(negative(sid, Nrc::ServiceNotSupported)),
+                // A broadcast gets no "not supported" refusal (`answer` drops it), so a module's
+                // own code is only for a request to it.
+                _ => {
+                    let own = self.refuses_with.filter(|_| !functional);
+                    one(negative(sid, own.unwrap_or(Nrc::ServiceNotSupported)))
+                }
             },
             _ if self.obd_only => Vec::new(),
+            _ if let Some(nrc) = self.refuses_with => one(negative(sid, nrc)),
             0x10 => self.session_control(data),
             0x19 => self.read_dtc_information(data),
             0x22 => self.read_dids(data),

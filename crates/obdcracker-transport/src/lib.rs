@@ -41,6 +41,7 @@ mod mock;
 )]
 mod raw;
 pub mod read_dids;
+pub mod read_local;
 pub mod scan;
 mod session;
 pub mod sweep;

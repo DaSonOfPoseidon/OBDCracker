@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use obdcracker_safety::{Approved, ModuleIds, Policy, Protocol, SupplyVoltage, Target};
 use obdcracker_transport::elm::{Elm, StnSegmenting};
+use obdcracker_transport::fingerprint::UdsModule;
+use obdcracker_transport::read_local::{Kwp2000Read, read_local};
 use obdcracker_transport::{
     Audited, Error, Expect, LinkEvent, Listen, Response, Transport, exchange, hex,
 };
@@ -1174,5 +1176,56 @@ mod discovery {
                 "{adapter:?}"
             );
         }
+    }
+}
+
+// KWP2000 reads are short requests: one frame each, with no `STPX` and no read to warm up.
+#[test]
+fn kwp2000_reads_send_one_frame_each() {
+    let modules = [module(0x7B0, 0x7B8, None), module(0x750, 0x758, Some(0x2A))];
+    let policy = Policy::read_only().narrowed_to(&modules).unwrap();
+    let target = |name: &str, address: Option<u8>, request_id, response_id| UdsModule {
+        name: name.to_owned(),
+        request_id,
+        response_id,
+        address,
+    };
+    let combination = target("combination", None, 0x7B0, 0x7B8);
+    let body = target("body", Some(0x2A), 0x750, 0x758);
+    for adapter in ADAPTERS {
+        let mut elm = adapter.connect(FakeElm::new(Box::new(|header, frame| {
+            match (header, frame) {
+                (0x7B0, [0x21, 0x01]) => vec![(0x7B8, vec![0x61, 0x01, 0xAA])],
+                (0x750, [0x2A, 0x1A, 0x88]) => vec![(0x758, b"\x5A\x88PART NUMBER".to_vec())],
+                _ => Vec::new(),
+            }
+        })));
+        for (module, read, data) in [
+            (&combination, Kwp2000Read::Local(0x01), &[0xAA][..]),
+            (&body, Kwp2000Read::Identification(0x88), b"\x88PART NUMBER"),
+        ] {
+            let found = read_local(
+                &mut elm,
+                &policy,
+                module,
+                &[read],
+                Elm::<FakeLink>::timing(),
+            )
+            .unwrap();
+            assert_eq!(found.reads[0].data, Ok(data.to_vec()), "{adapter:?} {read}");
+        }
+        assert_eq!(
+            elm.link().elm.sent,
+            [
+                frame(0x7B0, &[0x21, 0x01]),
+                frame(0x750, &[0x2A, 0x1A, 0x88])
+            ],
+            "{adapter:?}"
+        );
+        let commands = &elm.link().elm.commands;
+        assert!(
+            commands.iter().all(|command| !command.starts_with("STPX")),
+            "{adapter:?} {commands:?}"
+        );
     }
 }

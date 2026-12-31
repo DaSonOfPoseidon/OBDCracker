@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use obdcracker_core::obd;
+use obdcracker_core::{obd, response};
+use obdcracker_profile::Protocol;
 use serde::Deserialize;
 
 use crate::FixtureError;
@@ -31,12 +32,11 @@ pub(crate) struct ObdEcuFixture {
 pub(crate) struct EcuFixture {
     pub(crate) module: String,
     dtc_format: Option<u8>,
-    #[serde(default = "every_status_bit")]
-    status_availability: u8,
-    #[serde(default = "every_dtc_report")]
-    dtc_reports: Vec<u8>,
-    #[serde(default)]
-    dtc_pending: u8,
+    // Each `dtc_*` field is optional so that a module that takes none can refuse one that is set.
+    status_availability: Option<u8>,
+    dtc_reports: Option<Vec<u8>>,
+    dtc_pending: Option<u8>,
+    refuses_with: Option<u8>,
     obd: Option<ObdFixture>,
     #[serde(rename = "did", default)]
     dids: Vec<DidFixture>,
@@ -58,13 +58,8 @@ struct RawFixture {
 // The ReadDTCInformation sub-functions the sim implements.
 const DTC_REPORTS: [u8; 5] = [0x01, 0x02, 0x04, 0x06, 0x0A];
 
-fn every_status_bit() -> u8 {
-    0xFF
-}
-
-fn every_dtc_report() -> Vec<u8> {
-    DTC_REPORTS.to_vec()
-}
+// What a module that refuses services answers when the fixture gives no code.
+const SERVICE_NOT_SUPPORTED: u8 = 0x11;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DtcService {
@@ -400,7 +395,7 @@ impl DidFixture {
 }
 
 impl RawFixture {
-    fn build(&self) -> Result<RawReply, FixtureError> {
+    fn build(&self, protocol: Protocol) -> Result<RawReply, FixtureError> {
         let request = hex_bytes(&self.request)?;
         let reply = hex_bytes(&self.reply)?;
         // Session control changes the module's state, which a raw reply would skip.
@@ -410,11 +405,11 @@ impl RawFixture {
                 &self.request,
             ));
         }
-        // After response-pending, the final reply comes even to a suppressed request.
-        let answers = if self.pending > 0 {
-            obdcracker_core::response::answers_after_pending
-        } else {
-            obdcracker_core::response::answers
+        // After response-pending, the final reply comes even to a suppressed UDS request.
+        let answers = match protocol {
+            Protocol::Kwp2000 => response::kwp2000_answers,
+            _ if self.pending > 0 => response::answers_after_pending,
+            _ => response::answers,
         };
         if !answers(&request, &reply) {
             return Err(value_error(
@@ -454,11 +449,43 @@ impl EcuFixture {
         self.dids.iter().map(DidFixture::build).collect()
     }
 
-    pub(crate) fn raw(&self) -> Result<Vec<RawReply>, FixtureError> {
+    // The code a module on `protocol` refuses with, everything but its raw replies and OBD-II
+    // data, if it does: every KWP2000 module does, and a UDS one with `refuses_with`.
+    pub(crate) fn refusal(&self, protocol: Protocol) -> Result<Option<u8>, FixtureError> {
+        let code = match (self.refuses_with, protocol) {
+            (Some(code), _) => code,
+            (None, Protocol::Kwp2000) => SERVICE_NOT_SUPPORTED,
+            (None, _) => return Ok(None),
+        };
+        let error = |what: &str| {
+            Err(FixtureError::Value(format!(
+                "module {}: {what}",
+                self.module
+            )))
+        };
+        // 0x00 isn't an NRC, and 0x78 (response-pending) isn't a refusal.
+        if matches!(code, 0x00 | 0x78) {
+            return error("refuses_with can't be 0x00 or 0x78");
+        }
+        if !self.dids.is_empty()
+            || !self.dtcs.is_empty()
+            || self.dtc_format.is_some()
+            || self.status_availability.is_some()
+            || self.dtc_reports.is_some()
+            || self.dtc_pending.is_some()
+        {
+            return error(
+                "a KWP2000 module, or one with refuses_with, takes no did, dtc or dtc_* field",
+            );
+        }
+        Ok(Some(code))
+    }
+
+    pub(crate) fn raw(&self, protocol: Protocol) -> Result<Vec<RawReply>, FixtureError> {
         let raw = self
             .raw
             .iter()
-            .map(RawFixture::build)
+            .map(|entry| entry.build(protocol))
             .collect::<Result<Vec<_>, _>>()?;
         let mut seen = HashSet::new();
         for entry in &raw {
@@ -474,18 +501,23 @@ impl EcuFixture {
 
     pub(crate) fn dtc_service(&self) -> Result<DtcService, FixtureError> {
         let error = |what: String| FixtureError::Value(format!("module {}: {what}", self.module));
-        if self.dtc_reports.is_empty() {
+        let reports = self
+            .dtc_reports
+            .clone()
+            .unwrap_or_else(|| DTC_REPORTS.to_vec());
+        let availability = self.status_availability.unwrap_or(0xFF);
+        if reports.is_empty() {
             return Err(error("dtc_reports can't be empty".into()));
         }
         let mut seen = HashSet::new();
-        for &report in &self.dtc_reports {
+        for &report in &reports {
             if !DTC_REPORTS.contains(&report) || !seen.insert(report) {
                 return Err(error(format!(
                     "DTC report 0x{report:02X} is unknown or listed twice"
                 )));
             }
         }
-        if self.dtc_format.is_some() && !self.dtc_reports.contains(&0x01) {
+        if self.dtc_format.is_some() && !reports.contains(&0x01) {
             return Err(error(
                 "dtc_format is only sent in the count report (0x01)".into(),
             ));
@@ -493,7 +525,7 @@ impl EcuFixture {
         let dtcs = self.dtcs()?;
         if let Some(&(code, status)) = dtcs
             .iter()
-            .find(|&&(_, status)| status & !self.status_availability != 0)
+            .find(|&&(_, status)| status & !availability != 0)
         {
             return Err(error(format!(
                 "DTC 0x{code:06X} has status bits 0x{status:02X} outside status_availability"
@@ -501,10 +533,10 @@ impl EcuFixture {
         }
         Ok(DtcService {
             format: self.dtc_format.unwrap_or(0x01),
-            availability: self.status_availability,
-            reports: self.dtc_reports.clone(),
+            availability,
+            reports,
             dtcs,
-            pending: self.dtc_pending,
+            pending: self.dtc_pending.unwrap_or(0),
         })
     }
 

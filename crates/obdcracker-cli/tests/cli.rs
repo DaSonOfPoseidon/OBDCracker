@@ -5911,3 +5911,372 @@ last_address = 0x41
         }
     }
 }
+
+// ---- read-local -----------------------------------------------------------------------------
+
+mod read_local {
+    use super::*;
+    use serde_json::{Value, json};
+
+    // KWP2000 modules on normal and extended addressing, a UDS one and a TP2.0 one. The car it
+    // fits has the A7's maker code.
+    const PROFILE: &str = r#"
+name = "kwp car"
+bitrate = 500000
+
+[vin]
+wmi = ["WAU"]
+
+[[module]]
+name = "combination"
+request_id = 0x7B0
+response_id = 0x7B8
+protocol = "kwp2000"
+
+[[module]]
+name = "body"
+request_id = 0x750
+response_id = 0x758
+extended_address = 0x2A
+protocol = "kwp2000"
+
+[[module]]
+name = "airbag"
+request_id = 0x780
+response_id = 0x788
+protocol = "uds"
+
+[[module]]
+name = "steering"
+request_id = 0x712
+response_id = 0x77C
+protocol = "tp20"
+"#;
+
+    fn profile(name: &str) -> String {
+        profile_file(&format!("read-local-{name}"), PROFILE.as_bytes())
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    // The combination at 7B0 answers `1A 88`, `21 01` and `18 00 FF 00`, refuses `21 02` and is
+    // silent to everything else.
+    fn adapter() -> SocketAddr {
+        wifi_adapter_answering(|header, request| {
+            let reply: &[u8] = match (header, request) {
+                (0x7B0, [0x1A, 0x88]) => &[0x5A, 0x88, 0x41, 0x42],
+                (0x7B0, [0x21, 0x01]) => &[0x61, 0x01, 0x41, 0x20, 0x22],
+                (0x7B0, [0x21, 0x02]) => &[0x7F, 0x21, 0x31],
+                (0x7B0, [0x18, 0x00, 0xFF, 0x00]) => &[0x58, 0x00],
+                // The profile lists no engine at 7E0, so the check of the VIN is broadcast.
+                (0x7DF, [0x09, 0x02]) => return vec![(0x7E8, [b"\x49\x02\x01", A7_VIN].concat())],
+                _ => return a7_vin_check(header, request).unwrap_or_default(),
+            };
+            vec![(0x7B8, reply.to_vec())]
+        })
+    }
+
+    fn run(name: &str, extra: &[&str], args: &[&str]) -> (Output, PathBuf) {
+        let addr = adapter().to_string();
+        let log = temp_log(&format!("read-local-{name}"));
+        let profile = profile(name);
+        let mut all = vec!["--tcp", &addr, "--profile", &profile];
+        all.extend(["--audit-log", log.to_str().unwrap()]);
+        all.extend(extra);
+        all.push("read-local");
+        all.extend(args);
+        (obdcracker(&all), log)
+    }
+
+    // The KWP2000 requests the audit log says were sent.
+    fn requests(log: &std::path::Path) -> Vec<String> {
+        std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["dir"] == "tx" && line["id"] == "7B0")
+            .map(|line| line["payload"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    #[test]
+    fn each_read_is_printed_with_its_bytes_or_why_there_are_none() {
+        let (out, log) = run(
+            "text",
+            &[],
+            &[
+                "--module",
+                "combination",
+                "--dtcs",
+                "--local",
+                "01,02",
+                "--ident",
+                "88",
+            ],
+        );
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        // Identification first, then local IDs, then DTCs, however the options were given.
+        assert_eq!(
+            text(&out.stdout),
+            "7B8 combination 1A 88 [88 41 42]\n\
+             7B8 combination 21 01 [41 20 22] \"A \\\"\"\n\
+             7B8 combination 21 02 (service 0x21 refused: request out of range (0x31))\n\
+             7B8 combination 18 00 FF 00 [00]\n"
+        );
+        assert_eq!(requests(&log), ["1A 88", "21 01", "21 02", "18 00 FF 00"]);
+    }
+
+    #[test]
+    fn two_silent_requests_stop_the_run_and_what_is_left_is_named() {
+        let (out, log) = run(
+            "silent",
+            &[],
+            &["--module", "combination", "--local", "07,08,09", "--dtcs"],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(requests(&log), ["21 07", "21 08"]);
+        assert_eq!(
+            text(&out.stdout),
+            "7B8 combination 21 07 (no reply)\n7B8 combination 21 08 (no reply)\n"
+        );
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.contains(
+                "stopped: two requests in a row got no reply; not read: 21 09, 18 00 FF 00"
+            ),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("combination answered nothing: check the ignition and the adapter"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn a_reply_that_may_be_late_says_so() {
+        let (out, _) = run(
+            "late",
+            &[],
+            &["--module", "combination", "--ident", "87,88"],
+        );
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stdout),
+            "7B8 combination 1A 87 (no reply)\n\
+             7B8 combination 1A 88 [88 41 42] (may answer an earlier request)\n"
+        );
+    }
+
+    #[test]
+    fn a_module_that_only_refuses_exits_1() {
+        let (out, _) = run(
+            "refused",
+            &[],
+            &["--module", "combination", "--local", "02"],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = text(&out.stderr);
+        assert!(!stderr.contains("answered nothing"), "{stderr}");
+    }
+
+    #[test]
+    fn json_holds_each_request_and_what_it_got() {
+        let (out, _) = run(
+            "json",
+            &["--json"],
+            &["--module", "combination", "--local", "01,07,08,09"],
+        );
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let document: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(document["schema"], 3);
+        assert_eq!(document["command"], "read-local");
+        assert_eq!(
+            document["result"],
+            json!({
+                "module": {"name": "combination", "request_id": "7B0", "response_id": "7B8"},
+                "local": {
+                    "reads": [
+                        {"request": "21 01", "data": {"value": "41 20 22"}, "out_of_step": false},
+                        {"request": "21 07", "data": {"error": "NoReply"}, "out_of_step": false},
+                        {"request": "21 08", "data": {"error": "NoReply"}, "out_of_step": false},
+                    ],
+                    "stop": "Silent",
+                    "not_read": ["21 09"],
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn a_car_the_profile_does_not_fit_is_not_read() {
+        let addr = wifi_adapter_answering(|header, request| match (header, request) {
+            (0x7DF, [0x01, 0x00]) => vec![(0x7E8, vec![0x41, 0x00, 0, 0, 0, 0])],
+            (0x7DF, [0x09, 0x02]) => vec![(0x7E8, VIN_OF_ANOTHER_MAKE.to_vec())],
+            _ => Vec::new(),
+        })
+        .to_string();
+        let log = temp_log("read-local-vin");
+        let profile = profile("vin");
+        let out = obdcracker(&[
+            "--tcp",
+            &addr,
+            "--profile",
+            &profile,
+            "--audit-log",
+            log.to_str().unwrap(),
+            "read-local",
+            "--module",
+            "combination",
+            "--dtcs",
+        ]);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        assert_eq!(requests(&log), [""; 0]);
+    }
+
+    const VIN_OF_ANOTHER_MAKE: &[u8] = b"\x49\x02\x011HGBH41JXMN109186";
+
+    #[test]
+    fn a_dry_run_lists_every_frame() {
+        let log = temp_log("read-local-dry");
+        let profile = profile("dry");
+        let out = obdcracker(&[
+            "--dry-run",
+            "--profile",
+            &profile,
+            "--audit-log",
+            log.to_str().unwrap(),
+            "read-local",
+            "--module",
+            "body",
+            "--ident",
+            "88",
+            "--local",
+            "01,02,03",
+            "--dtcs",
+        ]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let stdout = text(&out.stdout);
+        // Nothing answers a dry run, yet the frames past the second are listed too.
+        for frame in [
+            "750 2A 02 1A 88",
+            "750 2A 02 21 01",
+            "750 2A 02 21 02",
+            "750 2A 02 21 03",
+            "750 2A 04 18 00 FF 00",
+        ] {
+            assert!(stdout.contains(frame), "{frame}: {stdout}");
+        }
+        assert!(stdout.contains("dry run: nothing was sent"), "{stdout}");
+        assert!(
+            stdout.contains("stops after two in a row get no reply"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("no reply)"), "{stdout}");
+    }
+
+    #[test]
+    fn the_simulated_venza_modules_are_asked_on_their_addresses() {
+        let log = temp_log("read-local-sim");
+        let out = obdcracker(&[
+            "--sim",
+            "venza",
+            "--audit-log",
+            log.to_str().unwrap(),
+            "read-local",
+            "--module",
+            "module 750/90",
+            "--ident",
+            "88",
+        ]);
+        // The simulated Venza has no answers for it.
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "758/90 module 750/90 1A 88 (no reply)\n");
+    }
+
+    #[test]
+    fn what_cant_be_read_is_refused_before_anything_is_sent() {
+        let profile = profile("bad");
+        let many = |count: u8| {
+            (0..count)
+                .map(|n| format!("{n:02X}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let (most, too_many) = (many(31), many(32));
+        for (args, says) in [
+            (&[][..], "required"),
+            (
+                &["--ident", "88", "--ident", "88"],
+                "1A 88 is asked for twice",
+            ),
+            (&["--local", "01,01"], "21 01 is asked for twice"),
+            (&["--ident", "8"], "two hex digits"),
+            (&["--ident", "188"], "two hex digits"),
+            (&["--local", "+1"], "two hex digits"),
+            (&["--local", ""], "two hex digits"),
+            (&["--local", &too_many, "--dtcs"], "at most 32"),
+        ] {
+            let mut all = vec!["--dry-run", "--profile", &profile, "read-local"];
+            all.extend(["--module", "combination"]);
+            all.extend(args);
+            let out = obdcracker(&all);
+            let stderr = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+            assert!(stderr.contains(says), "{args:?}: {stderr}");
+            assert!(out.stdout.is_empty(), "{args:?}");
+        }
+        let out = obdcracker(&[
+            "--dry-run",
+            "--profile",
+            &profile,
+            "read-local",
+            "--module",
+            "combination",
+            "--local",
+            &most,
+            "--dtcs",
+        ]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+
+    #[test]
+    fn each_command_refuses_the_other_protocols_module_and_names_one_for_it() {
+        let profile = profile("protocols");
+        let refused = |args: &[&str]| {
+            let mut all = vec!["--dry-run", "--profile", &profile];
+            all.extend(args);
+            let out = obdcracker(&all);
+            assert_eq!(out.status.code(), Some(2), "{args:?}");
+            assert!(out.stdout.is_empty(), "{args:?}");
+            text(&out.stderr)
+        };
+        let uds = refused(&["read-local", "--module", "airbag", "--dtcs"]);
+        assert!(
+            uds.contains("airbag isn't a kwp2000 module, which read-local needs")
+                && uds.contains("read-dids"),
+            "{uds}"
+        );
+        let tp20 = refused(&["read-local", "--module", "steering", "--dtcs"]);
+        assert!(tp20.contains("scan --discover-tp20"), "{tp20}");
+        for args in [
+            &["read-dids", "--module", "combination", "--did", "F187"][..],
+            &["sweep", "--module", "combination", "--range", "0600-0601"],
+            &["dtc", "--module", "combination", "--code", "0016A0"],
+            &["live", "--did", "combination:F187", "--duration", "1s"],
+        ] {
+            let said = refused(args);
+            assert!(
+                said.contains("combination isn't plain UDS") && said.contains("read-local"),
+                "{args:?}: {said}"
+            );
+        }
+        let out = obdcracker(&["--dry-run", "read-local", "--module", "engine", "--dtcs"]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(text(&out.stderr).contains("needs a profile"));
+    }
+}
