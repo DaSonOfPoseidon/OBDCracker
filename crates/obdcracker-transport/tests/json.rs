@@ -15,6 +15,7 @@ use obdcracker_transport::fingerprint::{
 };
 use obdcracker_transport::json::{self, parse_bytes};
 use obdcracker_transport::read_dids::DidsData;
+use obdcracker_transport::read_local::{Kwp2000Read, LocalRead, LocalReads, LocalStop};
 use obdcracker_transport::scan::{FreezeFrame, ModuleScan, ObdEcu, PidValue, Scan};
 use obdcracker_transport::sweep::{Stop, Sweep, Why};
 use obdcracker_transport::voltage::LowVoltage;
@@ -605,6 +606,55 @@ fn split_and_unsplit_dids_are_written_as_documented() {
     // A document from before `left_out` existed still loads.
     let older: DidsData = serde_json::from_value(json!({"split": [], "unsplit": ""})).unwrap();
     assert_eq!(older, all_split);
+}
+
+#[test]
+fn kwp2000_reads_are_written_as_documented() {
+    let found = LocalReads {
+        reads: vec![
+            LocalRead {
+                request: Kwp2000Read::Identification(0x88),
+                data: Ok(vec![0x88, 0x41]),
+                out_of_step: false,
+            },
+            LocalRead {
+                request: Kwp2000Read::Local(0x01),
+                data: Err(ReadError::NoReply),
+                out_of_step: false,
+            },
+        ],
+        stop: Some(LocalStop::Busy),
+        not_read: vec![Kwp2000Read::Dtcs],
+    };
+    round_trip(
+        &found,
+        Some(json!({
+            "reads": [
+                {"request": "1A 88", "data": {"value": "88 41"}, "out_of_step": false},
+                {"request": "21 01", "data": {"error": "NoReply"}, "out_of_step": false},
+            ],
+            "stop": "Busy",
+            "not_read": ["18 00 FF 00"],
+        })),
+    );
+    for stop in [
+        None,
+        Some(LocalStop::Silent),
+        Some(LocalStop::Adapter(Error::Adapter("CAN ERROR".into()))),
+    ] {
+        round_trip(
+            &LocalReads {
+                reads: vec![],
+                stop,
+                not_read: vec![],
+            },
+            None,
+        );
+    }
+    // Only the three requests a run sends read back.
+    for text in ["1A", "1A 88 01", "10 89", "21 1", "18 00 FF 01", ""] {
+        assert!(from_text::<Kwp2000Read>(text).is_err(), "{text}");
+    }
 }
 
 #[test]

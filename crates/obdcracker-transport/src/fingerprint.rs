@@ -22,7 +22,8 @@ pub const IDENTIFICATION_DIDS: [u16; 5] = [
     did::ODX_FILE,
 ];
 
-/// A module to read over UDS, by its CAN IDs and, behind a shared ID, its extended address.
+/// A module to read over UDS, or over KWP2000 on ISO-TP ([`crate::read_local`]), by its CAN IDs
+/// and, behind a shared ID, its extended address.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UdsModule {

@@ -504,6 +504,29 @@ pub mod outcome {
     }
 }
 
+// `Result<Vec<u8>, E>` as `outcome`, with the bytes as hex.
+pub(crate) mod outcome_bytes {
+    use super::{
+        Bytes, Deserialize, DeserializeOwned, Deserializer, Serialize, Serializer, Wire, wire_bytes,
+    };
+
+    pub(crate) fn serialize<E: Serialize, S: Serializer>(
+        result: &Result<Vec<u8>, E>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        wire_bytes(result).serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, E, D>(deserializer: D) -> Result<Result<Vec<u8>, E>, D::Error>
+    where
+        E: DeserializeOwned,
+        D: Deserializer<'de>,
+    {
+        let result: Result<Bytes, E> = Wire::deserialize(deserializer)?.into();
+        Ok(result.map(|bytes| bytes.0))
+    }
+}
+
 // `Result<Vec<u8>, E>` of PIDs, as a list of hex pairs.
 pub(crate) mod outcome_pids {
     use super::{
