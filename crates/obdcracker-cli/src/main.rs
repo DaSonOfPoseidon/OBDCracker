@@ -1359,37 +1359,34 @@ fn policy(cli: &Cli) -> Result<Policy, String> {
         .map_err(|e| format!("profile {name}: {e}"))
 }
 
-// The engine and transmission to read: whichever the profile has.
+// The engine and transmission whose DIDs to read: whichever of them the profile has as plain UDS.
+// None is an answer too, for a profile that has them: OBD-II's calibration IDs are still read.
 fn fingerprint_modules(cli: &Cli) -> Result<Vec<UdsModule>, String> {
     let Some(ChosenProfile { name, profile }) = profile_or_sim(cli) else {
         return Ok(vec![UdsModule::obd_engine(), UdsModule::obd_transmission()]);
     };
-    let mut modules = Vec::new();
-    let mut absent = Vec::new();
-    for wanted in ["engine", "transmission"] {
-        let Some(module) = profile.module(wanted) else {
-            absent.push(wanted);
-            continue;
-        };
-        if module.protocol != Protocol::Uds {
-            return Err(format!(
-                "profile {name}'s {wanted} module isn't plain UDS, which fingerprint needs"
-            ));
-        }
-        modules.push(UdsModule {
-            name: module.name.clone(),
-            request_id: module.request_id,
-            response_id: module.response_id,
-            address: module.extended_address,
-        });
-    }
-    if modules.is_empty() {
+    let wanted = ["engine", "transmission"];
+    if wanted.iter().all(|wanted| profile.module(wanted).is_none()) {
         return Err(format!(
             "profile {name} has no engine or transmission module"
         ));
     }
-    for wanted in absent {
-        eprintln!("note: profile {name} has no {wanted} module, so its DIDs aren't read");
+    let mut modules = Vec::new();
+    for wanted in wanted {
+        match profile.module(wanted) {
+            Some(module) if module.protocol == Protocol::Uds => modules.push(UdsModule {
+                name: module.name.clone(),
+                request_id: module.request_id,
+                response_id: module.response_id,
+                address: module.extended_address,
+            }),
+            Some(_) => eprintln!(
+                "note: profile {name}'s {wanted} module isn't plain UDS, so its DIDs aren't read"
+            ),
+            None => {
+                eprintln!("note: profile {name} has no {wanted} module, so its DIDs aren't read");
+            }
+        }
     }
     Ok(modules)
 }

@@ -5032,26 +5032,96 @@ fn fingerprint_reads_whichever_of_engine_and_transmission_the_profile_has() {
 
 #[test]
 fn fingerprint_refuses_a_profile_with_neither_engine_nor_transmission() {
-    let kwp = profile_of_modules(&[("engine", 0x7E0)]).replace("\"uds\"", "\"kwp2000\"");
-    for (name, text, why) in [
+    let file = profile_file(
+        "gateway-only",
+        profile_of_modules(&[("gateway", 0x710)]).as_bytes(),
+    );
+    let out = obdcracker(&[
+        "--dry-run",
+        "--profile",
+        file.to_str().unwrap(),
+        "fingerprint",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("has no engine or transmission module"),
+        "{stderr}"
+    );
+    assert_eq!(out.stdout, b"");
+}
+
+// The calibration IDs and CVNs are OBD-II, so they are read whatever the modules speak.
+#[test]
+fn fingerprint_reads_obd_from_a_car_whose_engine_isnt_uds() {
+    let engine_only = profile_of_modules(&[("engine", 0x7E0)]);
+    let both = profile_of_modules(&[("engine", 0x7E0), ("transmission", 0x7E1)]);
+    let kwp = |text: &str| text.replace("\"uds\"", "\"kwp2000\"");
+    // The engine comes first, so only its protocol changes.
+    let mixed = both.replacen("\"uds\"", "\"kwp2000\"", 1);
+    for (name, text, notes, dids_read) in [
         (
-            "gateway-only",
-            profile_of_modules(&[("gateway", 0x710)]),
-            "has no engine or transmission module",
+            "kwp-engine",
+            kwp(&engine_only),
+            &[
+                "'s engine module isn't plain UDS, so its DIDs aren't read",
+                " has no transmission module, so its DIDs aren't read",
+            ][..],
+            false,
         ),
-        ("kwp-engine", kwp, "engine module isn't plain UDS"),
+        (
+            "kwp-both",
+            kwp(&both),
+            &[
+                "'s engine module isn't plain UDS, so its DIDs aren't read",
+                "'s transmission module isn't plain UDS, so its DIDs aren't read",
+            ],
+            false,
+        ),
+        (
+            "kwp-engine-uds-transmission",
+            mixed,
+            &["'s engine module isn't plain UDS, so its DIDs aren't read"][..],
+            true,
+        ),
     ] {
         let file = profile_file(name, text.as_bytes());
+        let file = file.to_str().unwrap();
+        let log = temp_log(name);
         let out = obdcracker(&[
-            "--dry-run",
+            "--sim",
+            "a7",
             "--profile",
-            file.to_str().unwrap(),
+            file,
+            "--audit-log",
+            log.to_str().unwrap(),
             "fingerprint",
         ]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(2), "{stderr}");
-        assert!(stderr.contains(why), "{stderr}");
-        assert_eq!(out.stdout, b"");
+        assert!(out.status.success(), "{name}: {stderr}");
+        assert!(stdout.contains("7E8 CALID "), "{name}: {stdout}");
+        assert!(stdout.contains("7E8 CVN "), "{name}: {stdout}");
+        assert!(!stdout.contains("engine F1"), "{name}: {stdout}");
+        assert_eq!(
+            stdout.contains("7E9 transmission F187"),
+            dids_read,
+            "{name}: {stdout}"
+        );
+        for note in notes {
+            let note = format!("note: profile {file}{note}");
+            assert!(stderr.contains(&note), "{name}: {stderr}");
+        }
+        let audit = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            !audit.contains(r#""dir":"tx","id":"7E0","payload":"22"#),
+            "{name}: {audit}"
+        );
+        assert_eq!(
+            audit.contains(r#""payload":"22 F1 87""#),
+            dids_read,
+            "{name}: {audit}"
+        );
     }
 }
 
