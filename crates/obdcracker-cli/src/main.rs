@@ -1328,6 +1328,7 @@ fn fingerprint_modules(cli: &Cli) -> Result<Vec<UdsModule>, String> {
             name: module.name.clone(),
             request_id: module.request_id,
             response_id: module.response_id,
+            address: module.extended_address,
         });
     }
     if modules.is_empty() {
@@ -1449,6 +1450,7 @@ fn profile_module(cli: &Cli, name: &str, command: &str) -> Result<(UdsModule, Po
         name: module.name.clone(),
         request_id: module.request_id,
         response_id: module.response_id,
+        address: module.extended_address,
     };
     Ok((module, policy(cli)?))
 }
@@ -2085,6 +2087,7 @@ fn scan_modules(cli: &Cli) -> Vec<ScanModule> {
                 name: module.name.clone(),
                 request_id: module.request_id,
                 response_id: module.response_id,
+                address: module.extended_address,
             },
             extra_dids: module
                 .dids
@@ -2381,6 +2384,7 @@ fn show_gateway_list<T: Transport>(
         name: module.name.clone(),
         request_id: module.request_id,
         response_id: module.response_id,
+        address: module.extended_address,
     };
     let tables = GatewayTables {
         addresses: list.addresses,
@@ -3144,6 +3148,7 @@ fn unlisted(profile: &Profile, found: &[discover::Found]) -> Vec<ScanModule> {
                 name: format!("module-{:03X}", module.request_id),
                 request_id: module.request_id,
                 response_id: module.response_id,
+                address: None,
             },
             extra_dids: Vec::new(),
         })
@@ -3347,6 +3352,7 @@ mod tests {
         ModuleScan {
             name: "gateway".to_owned(),
             response_id: 0x77A,
+            address: None,
             dids: vec![],
             dtc_count: Err(ReadError::NoReply),
             dtcs: Ok(vec![record(0x00_16A0, 0x01), record(0x02_9900, 0x08)]),

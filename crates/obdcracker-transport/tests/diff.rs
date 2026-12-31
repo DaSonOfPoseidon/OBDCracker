@@ -65,6 +65,7 @@ fn identification(name: &str, response_id: u32, dids: Vec<Did>) -> Identificatio
     Identification {
         name: name.to_owned(),
         response_id,
+        address: None,
         dids,
     }
 }
@@ -77,6 +78,7 @@ fn module_id(name: &str, response_id: u32) -> ModuleId {
     ModuleId {
         name: name.to_owned(),
         response_id,
+        address: None,
     }
 }
 
@@ -510,6 +512,7 @@ fn module_scan(name: &str, response_id: u32) -> ModuleScan {
     ModuleScan {
         name: name.to_owned(),
         response_id,
+        address: None,
         dids: vec![text(0xF187, "part")],
         dtc_count: Ok(DtcCount {
             availability: DtcStatus(0xFF),
@@ -912,6 +915,7 @@ fn a_sweep_compares_the_dids_found_inside_the_range_given() {
         name: "head-up display".to_owned(),
         request_id: 0x7A0,
         response_id: 0x7A8,
+        address: None,
     };
     let old = sweep(vec![
         (0x0600, Ok(vec![1])),
@@ -1667,4 +1671,43 @@ fn a_modules_dtc_detail_is_not_compared() {
     }]);
     assert_eq!(diff_scan(&old, &new), []);
     assert_eq!(diff_scan(&new, &old), []);
+}
+
+#[test]
+fn modules_behind_one_reply_id_never_compare_with_each_other() {
+    let behind = |address| {
+        let mut module = module_scan("body", 0x758);
+        module.address = address;
+        module.dids = vec![text(0xF187, &format!("{address:02X?}"))];
+        module
+    };
+    let both = scan(Vec::new(), vec![behind(Some(0x2A)), behind(Some(0x40))]);
+    assert_eq!(diff_scan(&both, &both.clone()), []);
+
+    // Another address is another module, as one with none is.
+    for other in [Some(0x40), None] {
+        let old = scan(Vec::new(), vec![behind(Some(0x2A))]);
+        let new = scan(Vec::new(), vec![behind(other)]);
+        let id = |address| {
+            let mut id = module_id("body", 0x758);
+            id.address = address;
+            id
+        };
+        let changes = diff_scan(&old, &new);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        for change in [
+            Change::ModuleAdded { module: id(other) },
+            Change::ModuleRemoved {
+                module: id(Some(0x2A)),
+            },
+        ] {
+            assert!(changes.contains(&change), "{change:?}: {changes:?}");
+        }
+    }
+
+    let twice = scan(Vec::new(), vec![behind(Some(0x2A)), behind(Some(0x2A))]);
+    assert_eq!(
+        diff::diff_scan(&twice, &both).unwrap_err().entry,
+        "module body (0x758/2A)"
+    );
 }

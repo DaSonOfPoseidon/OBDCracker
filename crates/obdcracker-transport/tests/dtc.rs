@@ -57,6 +57,7 @@ fn gateway() -> UdsModule {
         name: "gateway".into(),
         request_id: 0x710,
         response_id: 0x77A,
+        address: None,
     }
 }
 
@@ -237,6 +238,7 @@ fn both_reads_are_approved_before_anything_is_sent() {
         name: "other".into(),
         request_id: 0x711,
         response_id: 0x77B,
+        address: None,
     };
     let got = read_dtc_detail(&mut car, &policy(), &other, UdsDtc::new(DTC), 0xFF, TIMING);
     assert_eq!(got, Err(FingerprintError::Rejected(Rejection::WrongTarget)));

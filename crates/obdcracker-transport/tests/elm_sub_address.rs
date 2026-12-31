@@ -1050,3 +1050,96 @@ mod failures {
         }
     }
 }
+
+mod library {
+    use obdcracker_core::uds::DiagnosticSession;
+    use obdcracker_transport::Timing;
+    use obdcracker_transport::fingerprint::{DidValue, UdsModule};
+    use obdcracker_transport::live::{DidPoll, Poller};
+    use obdcracker_transport::scan::{DidFormat, ExtraDid, ScanModule, ScanOptions, scan_with};
+
+    use super::*;
+
+    const DIDS: [u16; 3] = [0x0101, 0x0102, 0x0103];
+
+    // Answers any `22` behind 750 with each DID's two bytes, which are the module's address.
+    fn answering() -> FakeElm {
+        FakeElm::new(Box::new(|header, frame| match (header, frame) {
+            (0x750, [address, 0x22, dids @ ..]) => {
+                let mut reply = vec![0x62];
+                for did in dids.chunks(2) {
+                    reply.extend(did);
+                    reply.extend([*address; 2]);
+                }
+                vec![(0x758, reply)]
+            }
+            _ => Vec::new(),
+        }))
+    }
+
+    fn module(address: u8) -> UdsModule {
+        UdsModule {
+            name: format!("body {address:02X}"),
+            request_id: 0x750,
+            response_id: 0x758,
+            address: Some(address),
+        }
+    }
+
+    #[test]
+    fn a_scan_and_a_poll_keep_every_request_to_one_frame() {
+        let extra = DIDS.map(|id| ExtraDid {
+            id,
+            format: DidFormat::Hex,
+            length: Some(2),
+            session: DiagnosticSession::Default,
+        });
+        let timing = Timing::default();
+        for adapter in ADAPTERS {
+            let mut elm = adapter.connect(answering());
+            let modules = [0x2A, 0x40].map(|address| ScanModule {
+                module: module(address),
+                extra_dids: extra.to_vec(),
+            });
+            let found = scan_with(
+                &mut elm,
+                &policy(),
+                &modules,
+                timing,
+                &ScanOptions::default(),
+            )
+            .unwrap();
+            for (scanned, address) in found.modules.iter().zip([0x2A, 0x40]) {
+                for did in DIDS {
+                    let value = Ok(DidValue::Bytes(vec![address; 2]));
+                    assert!(
+                        scanned.dids.contains(&(did, value)),
+                        "{adapter:?} {did:04X}"
+                    );
+                }
+            }
+
+            let polls = [0x2A, 0x40].map(|address| DidPoll {
+                module: module(address),
+                dids: DIDS.map(|did| (did, Some(2))).to_vec(),
+            });
+            let mut poller = Poller::new(&policy(), &[], polls.to_vec()).unwrap();
+            let sample = poller.poll(&mut elm, timing).unwrap();
+            for (answer, address) in sample.dids.iter().zip([0x2A, 0x40]) {
+                let split = DIDS.map(|did| (did, vec![address; 2])).to_vec();
+                assert_eq!(answer.result.as_ref().unwrap().split, split, "{adapter:?}");
+            }
+
+            let mut to_the_modules = 0;
+            for (header, frame) in &elm.link().elm.sent {
+                if *header == 0x750 {
+                    to_the_modules += 1;
+                    assert!(matches!(frame[0], 0x2A | 0x40), "{adapter:?} {frame:02X?}");
+                    // The address, a length byte the fake strips, and at most 6 bytes.
+                    assert!(frame.len() <= 7, "{adapter:?} {frame:02X?}");
+                }
+            }
+            assert!(to_the_modules > 0, "{adapter:?}");
+        }
+    }
+}

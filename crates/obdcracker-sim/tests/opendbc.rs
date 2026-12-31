@@ -506,6 +506,7 @@ fn fingerprint_reads_real_ford_software_numbers() {
             name: reply.ecu.clone(),
             request_id: reply.request_id,
             response_id: reply.response_id,
+            address: None,
         };
         let (request_id, response_id) = (module.request_id, module.response_id);
         let mut car = Scripted {
@@ -607,6 +608,7 @@ fn fingerprint_addresses_a_honda_module_at_its_29_bit_id() {
         name: reply.ecu,
         request_id: reply.request_id,
         response_id: reply.response_id,
+        address: None,
     };
     let timing = Timing {
         p2: Duration::from_millis(5),

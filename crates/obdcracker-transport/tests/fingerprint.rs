@@ -233,6 +233,7 @@ fn a_refused_request_stops_it_before_anything_is_sent() {
         name: "backwards".to_owned(),
         request_id: 0x7E8,
         response_id: 0x7E0,
+        address: None,
     };
     let mut car = Car::new(a7);
     let err = fingerprint(
