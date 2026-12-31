@@ -4914,6 +4914,61 @@ fn the_sim_venza_scans_as_its_profile() {
     );
 }
 
+// The owner's Camry, whose engine speaks no UDS: scan and fingerprint read its OBD-II all the same.
+#[test]
+fn the_sim_camry_scans_as_its_profile() {
+    let log = temp_log("camry");
+    let run = |command: &[&str]| {
+        let mut args = vec!["--sim", "camry", "--profile", "camry", "--audit-log"];
+        args.push(log.to_str().unwrap());
+        args.extend(command);
+        obdcracker(&args)
+    };
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+
+    let scan = run(&["scan"]);
+    assert!(scan.status.success(), "{}", text(&scan.stderr));
+    let stdout = text(&scan.stdout);
+    for line in [
+        "7E8 PID 0C 1167 rpm",
+        "7E8 ECU name ECM-EngineControl",
+        "7E8 MIL off, 0 DTCs, spark ignition",
+        "788 airbag F187 (service 0x22 refused: general reject (0x10))",
+        "78C airbag 2 DTCs (service 0x19 refused: general reject (0x10))",
+    ] {
+        assert!(stdout.lines().any(|got| got == line), "{line}:\n{stdout}");
+    }
+    let stderr = text(&scan.stderr);
+    let skipped = stderr
+        .lines()
+        .filter(|line| line.ends_with(": it isn't plain UDS, which scan needs"))
+        .count();
+    assert_eq!(skipped, 13, "{stderr}");
+
+    let vin = run(&["vin"]);
+    assert!(
+        text(&vin.stdout).contains("matches profile: camry"),
+        "{}",
+        text(&vin.stderr)
+    );
+
+    let fingerprint = run(&["fingerprint"]);
+    let stderr = text(&fingerprint.stderr);
+    assert!(fingerprint.status.success(), "{stderr}");
+    assert_eq!(
+        text(&fingerprint.stdout),
+        "7E8 CALID 306A3400, 50612400\n7E8 CVN   FCAA4CF9, F812E6B1\n"
+    );
+    assert!(stderr.contains("engine module isn't plain UDS"), "{stderr}");
+
+    let read = run(&["read-local", "--module", "engine", "--ident", "88"]);
+    assert_eq!(read.status.code(), Some(1), "{}", text(&read.stderr));
+    assert_eq!(
+        text(&read.stdout),
+        "7E8 engine 1A 88 (service 0x1A refused: service not supported (0x11))\n"
+    );
+}
+
 #[test]
 fn a_profile_that_is_neither_builtin_nor_a_file_lists_the_builtins() {
     let out = obdcracker(&["--dry-run", "--profile", "delorean", "fingerprint"]);
