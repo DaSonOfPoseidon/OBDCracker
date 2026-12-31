@@ -1,0 +1,444 @@
+# 2024 Toyota Venza (XU80, hybrid AWD).
+#
+# The modules, their addresses and protocols and the F18C lengths are what one read-only session found, with discovery
+# over 0x700..=0x7F7 and behind 0x750 (#401). `tests/data/venza-replies.txt` keeps the replies, and tests check the
+# profile against them. Each F18C length is what this car's module sent, so it holds for these variants only.
+#
+# A module has a name where commaai/opendbc (docs/third-party.md) names its address on Toyotas. None of the names is
+# confirmed by this car. The rest are named by their address.
+#
+# 0x7E0, 0x7E2, 0x7E3, 0x7E5 and 0x7E6 aren't listed: they answer OBD-II, and no UDS read this session sent them got a
+# reply, so an entry would make every scan wait on a module that says nothing. 0x7E1 answered nothing at all.
+
+name = "2024 Toyota Venza (XU80)"
+bitrate = 500000
+
+# JTE alone also covers other Toyota SUVs, so the descriptor section is pinned to the one this car's VIN has. It is the
+# only Venza VIN seen, so another trim may be refused (--ignore-vin-mismatch). 2021 to 2024 are the XU80 Venza's US model
+# years.
+[vin]
+wmi = ["JTE"]
+vds = "AAAAH"
+years = [2021, 2024]
+
+# The request IDs and the addresses behind 0x750 that the session asked.
+[discovery]
+first_request_id = 0x700
+last_request_id = 0x7F7
+reply_offset = 0x8
+
+[discovery_extended]
+request_id = 0x750
+reply_id = 0x758
+first_address = 0x08
+last_address = 0xFF
+
+[[module]]
+name = "engine"
+request_id = 0x700
+response_id = 0x708
+protocol = "uds"
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "module 705"
+request_id = 0x705
+response_id = 0x70D
+protocol = "uds"
+
+[[module]]
+name = "motor generator"
+request_id = 0x724
+response_id = 0x72C
+protocol = "uds"
+
+[[module]]
+name = "hv battery"
+request_id = 0x747
+response_id = 0x74F
+protocol = "uds"
+
+[[module]]
+name = "front radar"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x0F
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 64
+
+[[module]]
+name = "module 750/29"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x29
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "module 750/2A"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x2A
+
+[[module]]
+name = "body control"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x40
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "module 750/41"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x41
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "module 750/42"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x42
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "module 750/4D"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x4D
+
+[[module]]
+name = "gateway"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x5F
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "module 750/67"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x67
+
+[[module]]
+name = "module 750/69"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x69
+
+[[module]]
+name = "module 750/6B"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x6B
+
+[[module]]
+name = "front camera"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x6D
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 28
+
+[[module]]
+name = "module 750/79"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x79
+
+[[module]]
+name = "module 750/7A"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x7A
+
+[[module]]
+name = "module 750/7B"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x7B
+
+[[module]]
+name = "module 750/7C"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0x7C
+
+# 750/90, 91, 92, 93, AB, AD, B0 and EC answered every UDS read with 11 (service not supported), so their protocol
+# is unconfirmed: kwp2000 is how `profile draft` marks a module that refuses UDS, and nothing reads them yet.
+[[module]]
+name = "module 750/90"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0x90
+
+[[module]]
+name = "module 750/91"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0x91
+
+[[module]]
+name = "module 750/92"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0x92
+
+[[module]]
+name = "module 750/93"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0x93
+
+[[module]]
+name = "module 750/A8"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0xA8
+
+[[module]]
+name = "module 750/AB"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0xAB
+
+[[module]]
+name = "module 750/AD"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0xAD
+
+[[module]]
+name = "module 750/B0"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0xB0
+
+[[module]]
+name = "module 750/B5"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0xB5
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "module 750/B8"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0xB8
+
+[[module]]
+name = "telematics"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0xC7
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 25
+
+[[module.did]]
+id = 0xF190
+name = "VIN"
+decode = "text"
+length = 17
+
+[[module]]
+name = "module 750/D3"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0xD3
+
+[[module]]
+name = "module 750/E9"
+request_id = 0x750
+response_id = 0x758
+protocol = "uds"
+extended_address = 0xE9
+
+[[module]]
+name = "module 750/EC"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0xEC
+
+[[module]]
+name = "airbag"
+request_id = 0x780
+response_id = 0x788
+protocol = "uds"
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "module 790"
+request_id = 0x790
+response_id = 0x798
+protocol = "uds"
+
+[[module]]
+name = "module 791"
+request_id = 0x791
+response_id = 0x799
+protocol = "uds"
+
+[[module]]
+name = "steering"
+request_id = 0x7A1
+response_id = 0x7A9
+protocol = "uds"
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "brakes"
+request_id = 0x7B0
+response_id = 0x7B8
+protocol = "uds"
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "steering angle sensor"
+request_id = 0x7B3
+response_id = 0x7BB
+protocol = "uds"
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "instruments"
+request_id = 0x7C0
+response_id = 0x7C8
+protocol = "uds"
+
+[[module]]
+name = "climate"
+request_id = 0x7C4
+response_id = 0x7CC
+protocol = "uds"
+
+[[module]]
+name = "module 7D0"
+request_id = 0x7D0
+response_id = 0x7D8
+protocol = "uds"
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "hybrid"
+request_id = 0x7D2
+response_id = 0x7DA
+protocol = "uds"
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20
+
+[[module]]
+name = "module 7F1"
+request_id = 0x7F1
+response_id = 0x7F9
+protocol = "uds"
+
+[[module.did]]
+id = 0xF18C
+name = "serial number"
+decode = "text"
+length = 20

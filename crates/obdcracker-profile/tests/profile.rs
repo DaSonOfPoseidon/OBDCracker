@@ -1,5 +1,6 @@
-//! Parsing and validating vehicle profiles, and the built-in A7 profile.
+//! Parsing and validating vehicle profiles, and the built-in ones.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use obdcracker_core::isotp::Addressing;
@@ -1736,6 +1737,88 @@ fn a_vin_rule_does_not_touch_the_policy() {
     assert_eq!(verdict(&with, 0x7E0), Some(Some(0x7E8)));
 }
 
+// Requests and their replies.
+type Exchanges = Vec<(Vec<u8>, Vec<u8>)>;
+
+// The Venza's recorded replies to UDS requests, by the reply ID and address byte they came from.
+fn venza_module_replies() -> BTreeMap<(u32, Option<u8>), Exchanges> {
+    let bytes = |text: &str| -> Vec<u8> {
+        text.split(' ')
+            .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+            .collect()
+    };
+    let mut modules: BTreeMap<_, Exchanges> = BTreeMap::new();
+    for line in include_str!("data/venza-replies.txt")
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        let (source, exchange) = line.split_once(' ').unwrap();
+        let (request, reply) = exchange.split_once(" > ").unwrap();
+        let (request, reply) = (bytes(request), bytes(reply));
+        if !matches!(request[0], 0x19 | 0x22) {
+            continue;
+        }
+        let (id, address) = source
+            .split_once('/')
+            .map_or((source, None), |(id, address)| (id, Some(address)));
+        let key = (
+            u32::from_str_radix(id, 16).unwrap(),
+            address.map(|a| u8::from_str_radix(a, 16).unwrap()),
+        );
+        modules.entry(key).or_default().push((request, reply));
+    }
+    modules
+}
+
+// Every module the car answered for is in the profile and no other, and a module is kwp2000 exactly
+// when it refused every read as an unsupported service.
+#[test]
+fn the_venza_modules_match_the_cars_replies() {
+    let venza = Profile::builtin("venza").unwrap();
+    let replies = venza_module_replies();
+    let listed: Vec<(u32, Option<u8>)> = venza
+        .modules
+        .iter()
+        .map(|module| (module.response_id, module.extended_address))
+        .collect();
+    let mut sorted = listed.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, replies.keys().copied().collect::<Vec<_>>());
+    for (module, key) in venza.modules.iter().zip(listed) {
+        // All, not any: 7F1 refuses only the DTC reads that way.
+        let refuses_all = replies[&key]
+            .iter()
+            .all(|(request, reply)| reply[..] == [0x7F, request[0], 0x11]);
+        let protocol = if refuses_all {
+            Protocol::Kwp2000
+        } else {
+            Protocol::Uds
+        };
+        assert_eq!(module.protocol, protocol, "{}", module.name);
+    }
+}
+
+// The profile lists the DIDs the car answered, each with the length it sent, and no others.
+#[test]
+fn the_venza_dids_match_the_cars_replies() {
+    let venza = Profile::builtin("venza").unwrap();
+    let replies = venza_module_replies();
+    for module in &venza.modules {
+        let answered: BTreeMap<u16, usize> = replies
+            [&(module.response_id, module.extended_address)]
+            .iter()
+            .filter(|(_, reply)| reply[0] == 0x62)
+            .map(|(_, reply)| (u16::from_be_bytes([reply[1], reply[2]]), reply.len() - 3))
+            .collect();
+        let listed: BTreeMap<u16, usize> = module
+            .dids
+            .iter()
+            .map(|did| (did.id, usize::from(did.length.unwrap())))
+            .collect();
+        assert_eq!(listed, answered, "{}", module.name);
+    }
+}
+
 #[test]
 fn the_a7_profile_fits_the_sim_cars_vin_and_not_others() {
     let a7 = Profile::builtin("a7").unwrap();
@@ -1770,6 +1853,61 @@ fn lists_the_builtin_profiles_that_fit_a_vin() {
         builtins_matching(&vin::decode("1D4GP00R55B123456").unwrap()),
         none
     );
+}
+
+// Made up: the Venza's WMI, descriptor section, model year and plant, a zero serial and the check digit that makes.
+const VENZA_VIN: &str = "JTEAAAAH0RJ000000";
+
+#[test]
+fn the_venza_profile_fits_its_placeholder_vin_and_not_others() {
+    assert!(vin::decode(VENZA_VIN).unwrap().check_digit().matches());
+    let venza = Profile::builtin("venza").unwrap();
+    assert!(matches(&venza, VENZA_VIN));
+    // Model years 2021 and 2024, then 2020 and 2025.
+    assert!(matches(&venza, "JTEAAAAH0MJ000000"));
+    assert!(!matches(&venza, "JTEAAAAH0LJ000000"));
+    assert!(!matches(&venza, "JTEAAAAH0SJ000000"));
+    // Another Toyota SUV behind the same manufacturer code, the A7 and a Camry.
+    assert!(!matches(&venza, "JTEAAAAJ0RJ000000"));
+    assert!(!matches(&venza, A7_VIN));
+    assert!(!matches(&venza, "4T1BF1FK5EU123456"));
+    assert_eq!(
+        builtins_matching(&vin::decode(VENZA_VIN).unwrap()),
+        ["venza"]
+    );
+}
+
+#[test]
+fn no_vin_fits_two_builtin_profiles() {
+    let rules: Vec<_> = Profile::BUILTIN
+        .iter()
+        .map(|name| Profile::builtin(name).unwrap().vin.unwrap())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for wmi in rules.iter().flat_map(|rule| &rule.wmi) {
+        assert!(seen.insert(wmi), "{wmi} is in two builtin profiles");
+    }
+}
+
+#[test]
+fn the_venza_profile_lists_every_module_the_session_found() {
+    let venza = Profile::builtin("venza").unwrap();
+    assert_eq!(venza.modules.len(), 45);
+    let behind_750: Vec<u8> = venza
+        .modules
+        .iter()
+        .filter(|module| module.request_id == 0x750)
+        .map(|module| module.extended_address.unwrap())
+        .collect();
+    assert_eq!(behind_750.len(), 30);
+    // The narrowed policy reaches 0x750 only with a listed address byte.
+    let policy = venza.narrow(Policy::read_only()).unwrap();
+    let read = [0x22, 0xF1, 0x8C];
+    let approve = |target| policy.approve(obdcracker_safety::Protocol::Uds, target, &read);
+    assert!(approve(Target::physical_extended(0x750, 0x40)).is_ok());
+    assert!(approve(Target::physical_extended(0x750, 0x41)).is_ok());
+    assert!(approve(Target::physical_extended(0x750, 0x43)).is_err());
+    assert!(approve(Target::Physical(0x750)).is_err());
 }
 
 #[test]
