@@ -123,6 +123,12 @@ Each entry names the class, what to check, and where it bit us.
   without storing it, so raising S3 afterwards brought the expired session back (#68, Codex). Write the derived
   state back before changing anything it depends on.
 
+- **A request ID a profile leaves out is refused for every request, OBD-II included.** The narrowed policy then gives
+  that ECU no request of its own, so the paced long reads fall back to a broadcast that can overflow the adapter. The
+  Venza profile leaves out the five ECUs that answer only OBD-II, since a module entry would make `scan` wait on each,
+  and nothing said `--profile venza` had stopped pacing (#401). When a profile omits an ECU that answers, say what stops
+  working, and check every reader of the narrowed policy, not only the module reads.
+
 ## Arithmetic and time
 
 - **Compare against a limit before incrementing.** `pending += 1; if pending > max` overflows when a caller sets

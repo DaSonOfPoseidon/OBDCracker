@@ -14,7 +14,8 @@ manufacturer diagnostics are added as vehicle profiles. The test cars are a 2014
 > [!NOTE]
 > **Status: early.** The ELM327/STN driver works over USB serial and Wi-Fi (TCP), and has run read-only sessions
 > on a 2014 Audi A7 (since sold) over USB (OBDLink EX), including fingerprinting and a scan of the modules behind its
-> gateway. It hasn't run on the Toyotas yet. Only read-only requests are allowed.
+> gateway. Each Toyota has had one read-only session; the Venza has a built-in profile (`--profile venza`), the Camry
+> none yet. Only read-only requests are allowed.
 
 ## Features
 

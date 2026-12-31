@@ -99,12 +99,19 @@ impl From<ProfileError> for FixtureError {
     }
 }
 
+// ISO 15765-4's 11-bit request IDs of the emissions ECUs, which reply at the request ID + 8.
+const OBD_REQUEST_IDS: std::ops::RangeInclusive<u32> = 0x7E0..=0x7E7;
+
 // A healthy battery with the engine off.
 const DEFAULT_SUPPLY: SupplyVoltage = SupplyVoltage::Known { millivolts: 12_600 };
 
-/// A simulated car: every module in a fixture, answering on the IDs its profile gives it.
+/// A simulated car: every module in a fixture, answering on the IDs its profile gives it, and
+/// every `[[obd_ecu]]`, an ECU the profile doesn't list that answers OBD-II only.
 ///
-/// A broadcast OBD-II request is answered by every module with OBD-II data, in fixture order.
+/// A broadcast OBD-II request is answered by every module with OBD-II data and then every
+/// `[[obd_ecu]]`, each in fixture order.
+/// An `[[obd_ecu]]` also answers OBD-II requests to its own request ID, says nothing to other
+/// services, and goes by the name `obd` and that ID, such as `obd 7E0`.
 /// A request to an ID no module listens on gets no reply.
 /// A module with an extended address hears only requests to its ID with that address
 /// ([`Target::PhysicalExtended`]), its replies carry the address, and it never answers the
@@ -193,7 +200,7 @@ impl SimBus {
             let obd = spec.obd()?;
             // ISO 15765-4's emissions ECUs use normal addressing, so only they hear a broadcast.
             let obd_ids = module.extended_address.is_none()
-                && (0x7E0..=0x7E7).contains(&module.request_id)
+                && OBD_REQUEST_IDS.contains(&module.request_id)
                 && module.response_id == module.request_id + 8;
             if obd.is_some() && !obd_ids {
                 return Err(FixtureError::NotObd(spec.module));
@@ -203,6 +210,7 @@ impl SimBus {
                 response_id: module.response_id,
                 address: module.extended_address,
                 obd,
+                obd_only: false,
                 dids,
                 dtc: spec.dtc_service()?,
                 raw: spec.raw()?,
@@ -212,6 +220,10 @@ impl SimBus {
                 last_request: Instant::now(),
                 name: spec.module,
             });
+        }
+        for spec in file.obd_ecus {
+            let ecu = obd_only_ecu(profile, &ecus, &spec)?;
+            ecus.push(ecu);
         }
         Ok(Self {
             ecus,
@@ -227,18 +239,20 @@ impl SimBus {
     pub fn builtin(name: &str) -> Result<Self, FixtureError> {
         let fixture = match name {
             "a7" => include_str!("../fixtures/a7.toml"),
+            "venza" => include_str!("../fixtures/venza.toml"),
             _ => return Err(ProfileError::UnknownBuiltin(name.to_owned()).into()),
         };
         Self::new(&Profile::builtin(name)?, fixture)
     }
 
-    /// The simulated module with this profile name.
+    /// The simulated module with this profile name, or the `[[obd_ecu]]` with this name (`obd`
+    /// and its request ID).
     #[must_use]
     pub fn ecu(&self, name: &str) -> Option<&Ecu> {
         self.ecus.iter().find(|ecu| ecu.name == name)
     }
 
-    /// The simulated module with this profile name, to change its behaviour.
+    /// The same as [`SimBus::ecu`], to change its behaviour.
     pub fn ecu_mut(&mut self, name: &str) -> Option<&mut Ecu> {
         self.ecus.iter_mut().find(|ecu| ecu.name == name)
     }
@@ -449,6 +463,49 @@ impl Transport for SimBus {
     fn recv(&mut self, _timeout: Duration) -> Result<Response, Error> {
         self.replies.pop_front().ok_or(Error::Timeout)
     }
+}
+
+// An ECU of `[[obd_ecu]]`, on an OBD-II ID pair that no profile module and no earlier ECU uses.
+fn obd_only_ecu(
+    profile: &Profile,
+    ecus: &[Ecu],
+    spec: &fixture::ObdEcuFixture,
+) -> Result<Ecu, FixtureError> {
+    let request_id = spec.request_id;
+    let fault = |why: &str| FixtureError::Value(format!("obd_ecu 0x{request_id:03X}: {why}"));
+    if !OBD_REQUEST_IDS.contains(&request_id) {
+        return Err(fault("the request ID must be 0x7E0..=0x7E7"));
+    }
+    let response_id = request_id + 8;
+    let ids = [request_id, response_id];
+    // Names are keys: `SimBus::ecu` must not find a module by it.
+    let name = format!("obd {request_id:03X}");
+    if profile.modules.iter().any(|module| {
+        ids.contains(&module.request_id)
+            || ids.contains(&module.response_id)
+            || module.name.eq_ignore_ascii_case(&name)
+    }) {
+        return Err(fault("a profile module has one of its IDs or its name"));
+    }
+    if ecus.iter().any(|ecu| ecu.request_id == request_id) {
+        return Err(fault("listed twice"));
+    }
+    Ok(Ecu {
+        request_id,
+        response_id,
+        address: None,
+        obd: Some(spec.obd()?),
+        obd_only: true,
+        dids: Vec::new(),
+        // Never read: an OBD-II-only ECU says nothing to `19`.
+        dtc: fixture::DtcService::none(),
+        raw: Vec::new(),
+        session: Session::Default,
+        fault: None,
+        s3: ecu::S3_DEFAULT,
+        last_request: Instant::now(),
+        name,
+    })
 }
 
 // A positive answer to a channel setup that gives `channel`, for KWP2000.

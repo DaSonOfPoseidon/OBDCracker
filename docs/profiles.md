@@ -10,12 +10,19 @@ which of them may be copied, see [third-party.md](third-party.md#reference-only)
 |---|---|
 | 2014 Audi A7 3.0 TDI (C7) | CAN 500k behind the J533 gateway; UDS on ISO-TP with 11-bit IDs: all 24 modules found so far answer UDS (#54), engine 0x7E0/0x7E8, head-up display 0x71B/0x785. A TP2.0/KWP2000-only module wouldn't show up in discovery, which only sends UDS. A 29-bit discovery range covers VAG's 0x17FC00xx IDs, untried on this car. A TP2.0 list names 12 of the 13 modules silent on ISO-TP (#92), all but the MMI (#89). Two of them opened a channel: the radio (TP2.0 number `52`) in session 6 (#124) and central electrics (`20`) in session 7 (#169). The project no longer has this car, so the profile is community-maintained: changes rest on the recorded sessions and contributors' cars |
 | 2014 Toyota Camry (XV50) | CAN 500k; OBD-II on 0x7DF/0x7E0+; enhanced diagnostics are KWP2000-style (e.g. 0x21 read by local ID) on ISO-TP; body modules sit behind 0x750 with an extended-address byte |
-| 2024 Toyota Venza (XU80, hybrid) | Not known yet: no session has run on it (#401) |
+| 2024 Toyota Venza (XU80, hybrid) | CAN 500k; UDS on ISO-TP with 11-bit IDs: one read-only session (#401) found 45 modules, 30 of them behind 0x750 with an extended-address byte. 37 answer UDS; the other 8, all behind 0x750, refused every UDS read as an unsupported service and are listed as `kwp2000`, unconfirmed. 0x7E0, 0x7E2, 0x7E3, 0x7E5 and 0x7E6 answer OBD-II but gave no reply to UDS reads, so they aren't listed. The module names are [opendbc's](third-party.md), unconfirmed on this car |
+
+**The Venza's OBD-II ECUs on a paced adapter.** A plain ELM327, or an STN below 115200 baud, can overflow when several
+ECUs answer one broadcast at length, so the tool asks each in turn by its own request ID
+([scanning](scanning.md#module-discovery)). With `--profile venza` it can't: the profile doesn't list 0x7E0, 0x7E2,
+0x7E3, 0x7E5 or 0x7E6, so its policy refuses requests to them, and long OBD-II reads are broadcast to all five
+(an overflow shows as `BUFFER FULL`). On such an adapter, read OBD-II (`vin`, `fingerprint`, `scan`, `live --pid`)
+without `--profile`; a run with it, which the module reads need, can overflow.
 
 ## File format
 
 A profile is TOML. Unknown fields are errors. `Profile::from_toml`, `Profile::from_file` and `Profile::validate` check
-everything below. The built-in profiles are loaded by name (`Profile::builtin`), your own from a file
+everything below. The built-in profiles, `a7` and `venza`, are loaded by name (`Profile::builtin`), your own from a file
 (`Profile::from_file`, at most 4 MiB, or [`--profile <FILE>`](usage.md#vehicle-profiles---profile) on the CLI).
 
 ### Top level
@@ -54,6 +61,10 @@ can't widen the safety policy.
 
 The A7's table is `wmi = ["WAU"]` and `years = [2012, 2018]`. It has no `vds`: only the owner's one car's VIN was at hand, and
 what the descriptor positions mean is Audi's, so a pattern would be a guess.
+
+The Venza's is `wmi = ["JTE"]`, `vds = "AAAAH"` and `years = [2021, 2024]`. `JTE` alone also covers other Toyota SUVs,
+so the descriptor section is pinned to the owner's car's. No other Venza's VIN was at hand, so another trim may be
+refused ([`--ignore-vin-mismatch`](usage.md#checking-the-car-against---profile)).
 
 ### `[[module]]`
 

@@ -1,9 +1,21 @@
 # Fixture files
 
 A fixture is a TOML file that says what each simulated module answers. [`SimBus::new`](../crates/obdcracker-sim/src/lib.rs)
-takes a [vehicle profile](profiles.md) (where each module sits) and a fixture (what it says). The built-in one is
-[`a7.toml`](../crates/obdcracker-sim/fixtures/a7.toml). Every field is checked when the car is built, and an
+takes a [vehicle profile](profiles.md) (where each module sits) and a fixture (what it says). The built-in ones are
+[`a7.toml`](../crates/obdcracker-sim/fixtures/a7.toml) and
+[`venza.toml`](../crates/obdcracker-sim/fixtures/venza.toml). Every field is checked when the car is built, and an
 unknown field is an error.
+
+`venza.toml` is what the owner's 2024 Venza answered in its first read-only session (#401). Its VIN, what follows the
+part number in each F18C and the odometer (mode 01 PID A6) are made up; everything else is what the car sent.
+[`venza-replies.txt`](../crates/obdcracker-profile/tests/data/venza-replies.txt) keeps those replies, and
+`tests/venza.rs` replays them. It differs from the car in that:
+
+- the profile's `kwp2000` modules aren't simulated, so `scan --discover-extended` finds 8 addresses fewer;
+- the list of supported mode 09 PIDs shows only those a fixture has a key for;
+- the session asked for DTC reports 0x01 and 0x02 only, so no module lists another, and `dtc` gets NRC 0x12 for a
+  DTC's snapshots and extended data. Module 7F1 refused both reports as an unsupported service, which the fixture says
+  only for the two requests the session sent (`[[ecu.raw]]`).
 
 The other files in `crates/obdcracker-sim/fixtures/` aren't built into a car:
 
@@ -30,6 +42,18 @@ The other files in `crates/obdcracker-sim/fixtures/` aren't built into a car:
   the DID a `length`, the value must have exactly that length, because a multi-DID read is split by it.
 - A module with an `[ecu.obd]` table must sit on an OBD-II ID pair (request 0x7E0..=0x7E7, reply at request + 8) and
   have no extended address.
+
+## `[[obd_ecu]]`
+
+An ECU that answers OBD-II only and that the profile doesn't list, such as the Venza's hybrid ECUs. It answers OBD-II
+requests to 0x7DF and to its own request ID, and says nothing to other services. A broadcast is answered by the
+`[[ecu]]` modules with OBD-II data first, then by these, each in fixture order. `SimBus::ecu` finds one as `obd` and its
+request ID, such as `obd 7E0`.
+
+| Field | Meaning |
+|---|---|
+| `request_id` | 0x7E0..=0x7E7; it replies at this + 8. No profile module may use either ID, or be named `obd` and this ID. No repeats. |
+| `[obd_ecu.obd]` | Its OBD-II data, with the keys of [`[ecu.obd]`](#ecuobd). Required. |
 
 ## `[[ecu]]`
 

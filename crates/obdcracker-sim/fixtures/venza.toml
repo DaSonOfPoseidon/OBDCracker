@@ -1,0 +1,503 @@
+# The owner's 2024 Venza, from its first read-only session (#401, 2026-12-31), engine off: what each module of the
+# toyota-venza-xu80 profile answered over UDS, and what the five OBD-II ECUs it doesn't list answered. Placeholders
+# stand in for the VIN (JTEAAAAH0RJ000000), for what follows the part number in each F18C (0s up to the length the car
+# sent, or all 0s where nothing was left) and for the odometer (PID A6, 10000.0 km). Everything else is as the car sent
+# it: crates/obdcracker-profile/tests/data/venza-replies.txt keeps the replies, and tests/venza.rs replays them.
+#
+# The session asked for DTC reports 0x01 and 0x02 only, so no module lists another. The kwp2000 modules aren't
+# simulated.
+
+[[ecu]]
+module = "engine"
+status_availability = 0xFF
+dtc_reports = [0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "896614D2300000000000"
+
+[[ecu]]
+module = "module 705"
+status_availability = 0xFF
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "motor generator"
+status_availability = 0xFF
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "hv battery"
+status_availability = 0xFF
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "front radar"
+dtc_format = 0x01
+status_availability = 0xB9
+dtc_reports = [0x01, 0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[ecu]]
+module = "module 750/29"
+dtc_format = 0x01
+status_availability = 0xBD
+dtc_reports = [0x01, 0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "00000000000000000000"
+
+[[ecu]]
+module = "module 750/2A"
+dtc_format = 0x01
+status_availability = 0xB9
+dtc_reports = [0x01, 0x02]
+
+[[ecu]]
+module = "body control"
+status_availability = 0xB9
+dtc_reports = [0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "89221488020000000000"
+
+[[ecu]]
+module = "module 750/41"
+dtc_format = 0x01
+status_availability = 0xF9
+dtc_reports = [0x01, 0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "00000000000000000000"
+
+[[ecu]]
+module = "module 750/42"
+dtc_format = 0x01
+status_availability = 0xF9
+dtc_reports = [0x01, 0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "00000000000000000000"
+
+[[ecu]]
+module = "module 750/4D"
+status_availability = 0x39
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "gateway"
+dtc_format = 0x01
+status_availability = 0x39
+dtc_reports = [0x01, 0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "89111421800000000000"
+
+[[ecu]]
+module = "module 750/67"
+status_availability = 0xB9
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "module 750/69"
+status_availability = 0x39
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "module 750/6B"
+status_availability = 0x39
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "front camera"
+dtc_format = 0x01
+status_availability = 0xB9
+dtc_reports = [0x01, 0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "0000000000000000000000000000"
+
+[[ecu]]
+module = "module 750/79"
+dtc_format = 0x01
+status_availability = 0xB9
+dtc_reports = [0x01, 0x02]
+
+[[ecu]]
+module = "module 750/7A"
+dtc_format = 0x01
+status_availability = 0xB9
+dtc_reports = [0x01, 0x02]
+
+[[ecu]]
+module = "module 750/7B"
+status_availability = 0x39
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "module 750/7C"
+dtc_format = 0x01
+status_availability = 0xB9
+dtc_reports = [0x01, 0x02]
+
+[[ecu]]
+module = "module 750/A8"
+dtc_format = 0x01
+status_availability = 0x39
+dtc_reports = [0x01, 0x02]
+
+[[ecu.dtc]]
+code = 0xA620A2
+status = 0x28
+
+[[ecu]]
+module = "module 750/B5"
+dtc_format = 0x01
+status_availability = 0x39
+dtc_reports = [0x01, 0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "8999048B200000000000"
+
+[[ecu]]
+module = "module 750/B8"
+dtc_format = 0x01
+status_availability = 0x39
+dtc_reports = [0x01, 0x02]
+
+[[ecu]]
+module = "telematics"
+status_availability = 0x39
+dtc_reports = [0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "8674176050000000000000000"
+
+[[ecu.did]]
+id = 0xF190
+text = "JTEAAAAH0RJ000000"
+
+[[ecu.raw]]
+request = "22 F1 8C F1 90"
+reply = "7F 22 13"
+
+[[ecu]]
+module = "module 750/D3"
+status_availability = 0xB9
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "module 750/E9"
+dtc_format = 0x01
+status_availability = 0xB9
+dtc_reports = [0x01, 0x02]
+
+[[ecu]]
+module = "airbag"
+dtc_format = 0x01
+status_availability = 0xFB
+dtc_reports = [0x01, 0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "8917048J900000000000"
+
+[[ecu]]
+module = "module 790"
+dtc_format = 0x01
+status_availability = 0xB9
+dtc_reports = [0x01, 0x02]
+
+[[ecu]]
+module = "module 791"
+dtc_format = 0x01
+status_availability = 0xB9
+dtc_reports = [0x01, 0x02]
+
+[[ecu]]
+module = "steering"
+dtc_format = 0x01
+status_availability = 0xB9
+dtc_reports = [0x01, 0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "8965048F000000000000"
+
+[[ecu]]
+module = "brakes"
+dtc_format = 0x01
+status_availability = 0xBD
+dtc_reports = [0x01, 0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "8954148C900000000000"
+
+[[ecu]]
+module = "steering angle sensor"
+status_availability = 0x39
+dtc_reports = [0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "89245480600000000000"
+
+[[ecu]]
+module = "instruments"
+status_availability = 0x39
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "climate"
+status_availability = 0x39
+dtc_reports = [0x02]
+
+[[ecu]]
+module = "module 7D0"
+status_availability = 0x7F
+dtc_reports = [0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "86100487000000000000"
+
+[[ecu.dtc]]
+code = 0x95A387
+status = 0x20
+
+[[ecu.dtc]]
+code = 0x95DB87
+status = 0x20
+
+[[ecu]]
+module = "hybrid"
+status_availability = 0xFF
+dtc_reports = [0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "8998148E300000000000"
+
+[[ecu]]
+module = "module 7F1"
+# It refuses 0x19 itself, which only raw replies can say.
+dtc_reports = [0x02]
+
+[[ecu.did]]
+id = 0xF18C
+text = "8917048J900000000000"
+
+[[ecu.raw]]
+request = "19 01 AF"
+reply = "7F 19 11"
+
+[[ecu.raw]]
+request = "19 02 AF"
+reply = "7F 19 11"
+
+[[obd_ecu]]
+request_id = 0x7E0
+
+[obd_ecu.obd]
+vin = "JTEAAAAH0RJ000000"
+calids = ["896634D10000"]
+cvns = ["EF AD 02 BE"]
+ecu_name = { acronym = "ECM", name = "EngineControl" }
+dtcs = []
+pending_dtcs = []
+permanent_dtcs = []
+freeze_frame = {}
+monitor_ids = ["01", "02", "21", "31", "35", "3D", "81", "A1", "A2", "A3", "A4", "A5"]
+
+[obd_ecu.obd.pids]
+"01" = "00 07 E5 00"
+"03" = "00 00"
+"04" = "00"
+"05" = "53"
+"06" = "80"
+"07" = "84"
+"0C" = "00 00"
+"0D" = "00"
+"0E" = "8A"
+"0F" = "42"
+"10" = "00 01"
+"11" = "32"
+"13" = "03"
+"1C" = "01"
+"1F" = "00 C8"
+"21" = "00 00"
+"2E" = "00"
+"30" = "09"
+"31" = "00 F7"
+"33" = "62"
+"34" = "81 C7 80 08"
+"35" = "80 02 7F FE"
+"3C" = "16 1E"
+"3E" = "12 B3"
+"41" = "00 27 A5 A5"
+"42" = "37 DD"
+"43" = "00 00"
+"44" = "80 13"
+"45" = "00"
+"46" = "42"
+"47" = "85"
+"4C" = "32"
+"4D" = "00 00"
+"4E" = "01 10"
+"51" = "01"
+"53" = "4C D7"
+"54" = "04 EC"
+"55" = "80"
+"56" = "80"
+"5C" = "53"
+"62" = "7D"
+"63" = "01 1A"
+"69" = "01 00 00 00 00 00 00"
+"6D" = "1B 07 D0 04 20 00 00 00 00 22 00"
+"87" = "01 0C 3D 00 00"
+"8E" = "80"
+"9D" = "00 00 00 00"
+"9E" = "00 00"
+
+[[obd_ecu]]
+request_id = 0x7E2
+
+[obd_ecu.obd]
+calids = ["8998348D7000", "899854804000"]
+cvns = ["5A 8E DE 8E", "14 3F 68 A5"]
+ecu_name = { acronym = "HPCM", name = "HybridPtCtrl" }
+dtcs = []
+pending_dtcs = []
+permanent_dtcs = []
+freeze_frame = {}
+
+[obd_ecu.obd.pids]
+"01" = "00 04 00 00"
+"04" = "00"
+"05" = "53"
+"0C" = "00 00"
+"0D" = "00"
+"0F" = "42"
+"11" = "32"
+"1F" = "00 C8"
+"21" = "00 00"
+"30" = "09"
+"31" = "00 F7"
+"33" = "62"
+"41" = "00 04 00 00"
+"42" = "37 0B"
+"46" = "36"
+"49" = "28"
+"4A" = "51"
+"4D" = "00 00"
+"4E" = "01 10"
+"5B" = "7A"
+"65" = "02 00"
+"87" = "01 0C 3E 00 00"
+"9A" = "0E 00 3F 40 00 09"
+"A6" = "00 01 86 A0"
+
+[[obd_ecu]]
+request_id = 0x7E3
+
+[obd_ecu.obd]
+calids = ["8989F4801000", "8989G4801000"]
+cvns = ["21 11 3B B2", "05 BE E9 55"]
+ecu_name = { acronym = "BECM", name = "B+EnergyCtrl" }
+dtcs = []
+pending_dtcs = []
+permanent_dtcs = []
+freeze_frame = {}
+
+[obd_ecu.obd.pids]
+"01" = "00 04 00 00"
+"04" = "00"
+"05" = "53"
+"0C" = "00 00"
+"0D" = "00"
+"11" = "32"
+"1F" = "00 C8"
+"21" = "00 00"
+"30" = "09"
+"31" = "00 F7"
+"33" = "62"
+"41" = "00 04 00 00"
+"42" = "34 34"
+"46" = "36"
+"4D" = "00 00"
+"4E" = "01 10"
+"5B" = "7A"
+"9A" = "06 00 3F 40 00 0C"
+
+[[obd_ecu]]
+request_id = 0x7E5
+
+[obd_ecu.obd]
+calids = ["F152648P1001", "F152A4832001"]
+cvns = ["08 16 25 C9", "CC 94 CE 56"]
+ecu_name = { acronym = "BSCM", name = "BrakeSystem" }
+dtcs = []
+pending_dtcs = []
+permanent_dtcs = []
+freeze_frame = {}
+
+[obd_ecu.obd.pids]
+"01" = "00 04 00 00"
+"04" = "00"
+"05" = "53"
+"0C" = "00 00"
+"0D" = "00"
+"11" = "33"
+"1C" = "01"
+"1F" = "00 CB"
+"21" = "00 00"
+"30" = "09"
+"31" = "00 F9"
+"41" = "00 04 00 00"
+"42" = "39 DD"
+"4D" = "00 00"
+"4E" = "01 14"
+
+[[obd_ecu]]
+request_id = 0x7E6
+
+[obd_ecu.obd]
+calids = ["898844844310", "898844843400", "898844845300"]
+cvns = ["40 C7 82 2C", "45 B4 62 28", "96 93 6F E8"]
+ecu_name = { acronym = "DMCM", name = "DriveMotorCtrl" }
+dtcs = []
+pending_dtcs = []
+permanent_dtcs = []
+freeze_frame = {}
+
+[obd_ecu.obd.pids]
+"01" = "00 04 00 00"
+"04" = "00"
+"05" = "53"
+"0C" = "00 00"
+"0D" = "00"
+"0F" = "42"
+"11" = "32"
+"1F" = "00 CA"
+"21" = "00 00"
+"30" = "09"
+"31" = "00 F9"
+"41" = "00 04 00 00"
+"42" = "37 15"
+"46" = "36"
+"4D" = "00 00"
+"4E" = "01 14"
+"65" = "02 00"
+"9A" = "06 00 3F 40 00 09"
