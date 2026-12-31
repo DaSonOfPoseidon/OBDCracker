@@ -430,7 +430,7 @@ Each address gets one part-number read (`22 F1 87`) through a policy narrowed to
 addresses, and only a reply from that address counts. The addresses the policy always refuses are never asked
 ([why](safety.md#addressing)). Whatever answers, a refusal included, is printed as `758/2A found at 750/2A` and then
 scanned, as with [`--discover`](#--discover); one the profile doesn't list is named `module-750/2A`. `profile draft`
-turns the run's audit log into modules with an `extended_address`: `uds`, or `kwp2000` for one that only ever answered "service not supported"
+turns the run's audit log into modules with an `extended_address`, each with the protocol its UDS reads showed
 ([rules](profiles.md#drafting-a-profile)).
 
 Through an ELM327 a silent address takes about 1.2 s, so a range of 0x08 to 0xFF (232 addresses) takes about 5

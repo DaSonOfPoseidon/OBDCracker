@@ -152,13 +152,18 @@ struct Samples {
 // The request ID, reply ID and extended address one module answered with.
 type Pair = (u32, u32, Option<u8>);
 
+// Refusals of a UDS read that don't show the module speaks UDS.
+#[derive(Default)]
+struct Unconfirming {
+    unsupported: bool,
+    rejected: bool,
+}
+
 // What one such pairing showed.
 #[derive(Default)]
 struct Seen {
     uds: bool,
-    unsupported: bool,
-    // A general reject says nothing about the protocol.
-    rejected: bool,
+    unconfirming: Unconfirming,
     obd: bool,
     dids: BTreeMap<u16, Samples>,
     extended_dids: BTreeSet<u16>,
@@ -174,6 +179,15 @@ struct Seen {
 }
 
 impl Seen {
+    // Counts what a final reply to a UDS read showed of the protocol.
+    fn uds_read(&mut self, refusal: Option<Nrc>) {
+        match refusal {
+            Some(Nrc::ServiceNotSupported) => self.unconfirming.unsupported = true,
+            Some(Nrc::GeneralReject) => self.unconfirming.rejected = true,
+            _ => self.uds = true,
+        }
+    }
+
     // Counts one value of a DID. A VIN is checked before.
     fn sample(&mut self, did: u16, data: &[u8], extended: bool) {
         let text = uds::decode_text(data);
@@ -324,9 +338,7 @@ impl<'a> Log<'a> {
         }
         match sid {
             0x01..=LAST_OBD_SERVICE => seen.obd = true,
-            0x19 | 0x22 if refusal == Some(Nrc::ServiceNotSupported) => seen.unsupported = true,
-            0x19 | 0x22 if refusal == Some(Nrc::GeneralReject) => seen.rejected = true,
-            0x19 | 0x22 => seen.uds = true,
+            0x19 | 0x22 => seen.uds_read(refusal),
             0x10 if refusal.is_some() && !open.was_extended => {
                 self.extended.remove(&(request, address));
             }
@@ -526,8 +538,8 @@ fn modules(
         }
         let protocol = if seen.uds {
             Protocol::Uds
-        } else if seen.unsupported {
-            let rejected = if seen.rejected {
+        } else if seen.unconfirming.unsupported {
+            let rejected = if seen.unconfirming.rejected {
                 " and \"general reject\""
             } else {
                 ""
@@ -537,7 +549,7 @@ fn modules(
                  supported\"{rejected} to UDS reads."
             ));
             Protocol::Kwp2000
-        } else if seen.rejected {
+        } else if seen.unconfirming.rejected {
             header.push(format!(
                 "module {label}: uds is unconfirmed, it answered only \"general reject\" to UDS \
                  reads."
