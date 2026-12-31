@@ -265,8 +265,8 @@ from an audit log. A draft is a starting point to review: it holds only what tha
   lengths, so its DIDs aren't listed: a scan with a profile that gives lengths reads in this way, so draft from a
   session without one. `length` is set only if every sample had it; remove it where the value's length can vary, since
   a wrong one makes a correct reply read as malformed. A DID is `text` if ISO 14229-1 makes it text or every sample is
-  printable, else `hex`. A reply that isn't text to a DID ISO 14229-1 makes text is no sample; a DID with no other is
-  left out with a note.
+  printable, else `hex`. A reply with no data (`62 F1 87` alone) is no sample, and nor is one that isn't text to a
+  DID ISO 14229-1 makes text; a DID with only such replies is left out with a note.
 - **Extended session:** a DID read only while its module may have been in it (after `10 03`, until `50 01` or
   10 s in which it heard and sent nothing) is left out with a note, and no draft says `session = "extended"`. Add it
   by hand once it is known. A broadcast (7DF) counts for no module with an extended address, which doesn't hear it.
