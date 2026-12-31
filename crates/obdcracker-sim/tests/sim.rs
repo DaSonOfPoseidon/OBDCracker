@@ -874,9 +874,9 @@ fn standard_dids_must_have_their_iso_format() {
 
 #[test]
 fn modules_the_sim_cannot_address_are_refused() {
-    let kwp = profile_with_protocol("kwp2000");
+    let tp20 = profile_with_protocol("tp20");
     assert_eq!(
-        SimBus::new(&kwp, "[[ecu]]\nmodule = \"body\"\n").unwrap_err(),
+        SimBus::new(&tp20, "[[ecu]]\nmodule = \"body\"\n").unwrap_err(),
         FixtureError::UnsupportedModule("body".into())
     );
 }
