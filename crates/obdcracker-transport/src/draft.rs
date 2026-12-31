@@ -427,6 +427,7 @@ impl<'a> Log<'a> {
                 discovery: None,
                 discovery_29bit: None,
                 discovery_tp20: None,
+                discovery_extended: None,
                 vin,
                 gateway_list: None,
                 extended_data: Vec::new(),

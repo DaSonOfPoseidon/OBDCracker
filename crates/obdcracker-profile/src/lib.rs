@@ -57,6 +57,9 @@ pub struct Profile {
     /// The VAG addresses to try VW TP2.0 channel setups to, if any. Without it, the profile
     /// allows no channel setup.
     pub discovery_tp20: Option<DiscoveryTp20>,
+    /// Where to look for modules behind a shared CAN ID that the profile doesn't list, if
+    /// anywhere.
+    pub discovery_extended: Option<DiscoveryExtended>,
     /// The VINs this profile fits, if it says ([`Profile::matches_vin`]). Without it, a session
     /// can't check the car's VIN against the profile.
     pub vin: Option<VinRule>,
@@ -192,6 +195,33 @@ pub struct Discovery29 {
 impl Discovery29 {
     /// The most request IDs a range may hold: one byte of address, as VAG's scheme has.
     pub const MAX_IDS: u32 = 256;
+}
+
+/// A CAN ID pair behind which several modules sit, each picked by an extended-address byte, and
+/// the range of addresses to ask for those a profile doesn't list
+/// ([`Profile::candidates_extended`]). The safety policy must accept the pair and at least one
+/// address. No module without an extended address may use either ID, and one with an extended
+/// address only in the same role. No discovery range asks a request without an address byte on
+/// them.
+///
+/// See [`docs/profiles.md#discovery-ranges`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/profiles.md#discovery-ranges).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryExtended {
+    /// The CAN ID every request goes to.
+    pub request_id: u32,
+    /// The CAN ID every module answers on.
+    pub reply_id: u32,
+    /// The first address to try.
+    pub first_address: u8,
+    /// The last address to try.
+    pub last_address: u8,
+}
+
+impl DiscoveryExtended {
+    fn uses(&self, id: u32) -> bool {
+        self.request_id == id || self.reply_id == id
+    }
 }
 
 /// A range of request IDs to try for modules a profile doesn't list, each answering on its
@@ -479,6 +509,16 @@ pub enum ProfileError {
     DiscoveryRange,
     /// The 29-bit discovery range holds more than [`Discovery29::MAX_IDS`] request IDs.
     Discovery29TooLong,
+    /// The extended discovery table's first address is after its last.
+    ExtendedDiscoveryRange,
+    /// The safety policy refuses the extended discovery table's CAN IDs, or they don't fit the
+    /// listed modules (one with another reply ID, for example).
+    ExtendedDiscovery(NarrowingError),
+    /// The safety policy refuses every address in the extended discovery table's range.
+    ExtendedDiscoveryEmpty,
+    /// A CAN ID of the extended discovery table is one a module without an extended address
+    /// uses, or one with an extended address uses the other way round.
+    ExtendedDiscoveryId(u32),
     /// The discovery range doesn't fit the modules: an ID it would ask is a reply ID, is
     /// outside 0x700..=0x7FF, or is a module's request ID with another reply ID, and so on.
     Discovery(NarrowingError),
@@ -527,6 +567,7 @@ pub enum ProfileError {
 }
 
 impl fmt::Display for ProfileError {
+    #[expect(clippy::too_many_lines, reason = "one message per error")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Toml(message) => write!(f, "invalid profile: {message}"),
@@ -581,6 +622,18 @@ impl fmt::Display for ProfileError {
                 Discovery29::MAX_IDS
             ),
             Self::Discovery(e) => write!(f, "discovery: {e}"),
+            Self::ExtendedDiscoveryRange => {
+                f.write_str("discovery_extended: first_address is after last_address")
+            }
+            Self::ExtendedDiscovery(e) => write!(f, "discovery_extended: {e}"),
+            Self::ExtendedDiscoveryEmpty => f.write_str(
+                "discovery_extended: the safety policy refuses every address in the range",
+            ),
+            Self::ExtendedDiscoveryId(id) => write!(
+                f,
+                "discovery_extended: CAN ID 0x{id:03X} is a module's without an extended address, \
+                 or a module with one uses it the other way round"
+            ),
             Self::WideDiscoveryRange => f.write_str(
                 "discovery: the wide range must lie within the discovery range's reply IDs, none of \
                  which may be in the discovery range itself",
@@ -755,7 +808,8 @@ impl Profile {
     /// Each request ID in the discovery range with its reply ID, in order; none without one.
     /// Left out are an ID that an earlier candidate is answered on, one whose reply ID is a listed
     /// module's request ID or the OBD-II broadcast ID (0x7DF), one whose request or reply ID a
-    /// listed module with an extended address uses, and one past 0x7FF.
+    /// listed module with an extended address or [`Profile::discovery_extended`] uses, and one
+    /// past 0x7FF.
     #[must_use]
     pub fn candidates(&self) -> Vec<ModuleIds> {
         let Some(discovery) = self.discovery else {
@@ -791,23 +845,26 @@ impl Profile {
         pairs
     }
 
+    // Sub-addressed modules' IDs take no frame without an address byte, listed or still to be
+    // found.
+    fn is_shared(&self, id: u32) -> bool {
+        self.modules
+            .iter()
+            .any(|m| m.extended_address.is_some() && (m.request_id == id || m.response_id == id))
+            || self.discovery_extended.is_some_and(|table| table.uses(id))
+    }
+
     fn is_candidate(&self, pair: ModuleIds) -> bool {
-        // Sub-addressed modules' IDs take no frame without an address byte.
-        let shared = |id| {
-            self.modules.iter().any(|m| {
-                m.extended_address.is_some() && (m.request_id == id || m.response_id == id)
-            })
-        };
         pair.reply != OBD_FUNCTIONAL_ID
             && self.modules.iter().all(|m| m.request_id != pair.reply)
-            && !shared(pair.request)
-            && !shared(pair.reply)
+            && !self.is_shared(pair.request)
+            && !self.is_shared(pair.reply)
     }
 
     /// The second, wider pass's candidates ([`Discovery::wide_last_request_id`]): each request ID
     /// after the discovery range with its reply ID, in order, leaving out any whose request or
-    /// reply ID a known module uses another way, any OBD-II ID (0x7DF..=0x7EF), and any whose
-    /// reply is past 0x7FF. Known modules are the profile's and `found`, which should be
+    /// reply ID a known module uses another way or [`Profile::discovery_extended`] uses, any
+    /// OBD-II ID (0x7DF..=0x7EF), and any whose reply is past 0x7FF. Known modules are the profile's and `found`, which should be
     /// everything the first pass found.
     #[must_use]
     pub fn wide_candidates(&self, found: &[ModuleIds]) -> Vec<ModuleIds> {
@@ -836,6 +893,8 @@ impl Profile {
                 DIAGNOSTIC_IDS.contains(&candidate.reply)
                     && !obd.contains(&candidate.request)
                     && !obd.contains(&candidate.reply)
+                    && !self.is_shared(candidate.request)
+                    && !self.is_shared(candidate.reply)
                     && known.iter().all(|module| {
                         *module == *candidate
                             || (module.reply != candidate.request
@@ -874,6 +933,28 @@ impl Profile {
                 request,
                 reply: request.saturating_add(discovery.reply_offset),
                 address: None,
+            })
+            .collect()
+    }
+
+    /// The [`Profile::discovery_extended`] table's pair with each address of its range that the
+    /// safety policy allows, in order; none without one.
+    #[must_use]
+    pub fn candidates_extended(&self) -> Vec<ModuleIds> {
+        let Some(table) = self.discovery_extended else {
+            return Vec::new();
+        };
+        (table.first_address..=table.last_address)
+            .map(|address| ModuleIds {
+                request: table.request_id,
+                reply: table.reply_id,
+                address: Some(address),
+            })
+            .filter(|&candidate| {
+                !matches!(
+                    Policy::read_only().narrowed_to(&[candidate]),
+                    Err(NarrowingError::Address(_))
+                )
             })
             .collect()
     }
@@ -977,6 +1058,18 @@ impl Profile {
             }
             module.validate_dtcs()?;
         }
+        self.validate_discoveries()?;
+        if let Some(list) = &self.gateway_list {
+            self.validate_gateway_list(list)?;
+        }
+        if let Some(rule) = &self.vin {
+            rule.validate()?;
+        }
+        self.validate_extended_data()
+    }
+
+    // Every table that says where to look for modules.
+    fn validate_discoveries(&self) -> Result<(), ProfileError> {
         if let Some(discovery) = self.discovery {
             self.validate_discovery(discovery)?;
         }
@@ -997,13 +1090,10 @@ impl Profile {
                 }
             }
         }
-        if let Some(list) = &self.gateway_list {
-            self.validate_gateway_list(list)?;
+        if let Some(table) = self.discovery_extended {
+            self.validate_extended_discovery(table)?;
         }
-        if let Some(rule) = &self.vin {
-            rule.validate()?;
-        }
-        self.validate_extended_data()
+        Ok(())
     }
 
     fn validate_gateway_list(&self, list: &GatewayList) -> Result<(), ProfileError> {
@@ -1056,6 +1146,37 @@ impl Profile {
                 .narrowed_to(&[candidate])
                 .map_err(ProfileError::Discovery)?;
         }
+        Ok(())
+    }
+
+    fn validate_extended_discovery(&self, table: DiscoveryExtended) -> Result<(), ProfileError> {
+        if table.first_address > table.last_address {
+            return Err(ProfileError::ExtendedDiscoveryRange);
+        }
+        for module in &self.modules {
+            // The policy allows two modules one reply ID, so the roles are checked here.
+            let clash = if module.extended_address.is_some() {
+                [
+                    (module.request_id, table.reply_id),
+                    (module.response_id, table.request_id),
+                ]
+                .into_iter()
+                .find_map(|(id, other_role)| (id == other_role).then_some(id))
+            } else {
+                [module.request_id, module.response_id]
+                    .into_iter()
+                    .find(|&id| table.uses(id))
+            };
+            if let Some(id) = clash {
+                return Err(ProfileError::ExtendedDiscoveryId(id));
+            }
+        }
+        let candidates = self.candidates_extended();
+        if candidates.is_empty() {
+            return Err(ProfileError::ExtendedDiscoveryEmpty);
+        }
+        self.narrow_with(Policy::read_only(), &candidates)
+            .map_err(ProfileError::ExtendedDiscovery)?;
         Ok(())
     }
 

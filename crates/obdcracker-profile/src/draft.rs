@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
 use crate::{
-    Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryTp20, DtcDef, ExtendedRecord,
-    FieldDecode, GatewayList, Module, Profile, ProfileError, Protocol, RecordField, VinRule,
+    Decode, DidDef, DidSession, Discovery, Discovery29, DiscoveryExtended, DiscoveryTp20, DtcDef,
+    ExtendedRecord, FieldDecode, GatewayList, Module, Profile, ProfileError, Protocol, RecordField,
+    VinRule,
 };
 
 /// A drafted profile, with what its reader should know about it.
@@ -80,6 +81,7 @@ fn write_profile(out: &mut String, profile: &Profile, comments: &Comments) -> fm
         discovery,
         discovery_29bit,
         discovery_tp20,
+        discovery_extended,
         vin,
         gateway_list,
         extended_data,
@@ -123,6 +125,9 @@ fn write_profile(out: &mut String, profile: &Profile, comments: &Comments) -> fm
         writeln!(out, "\n[discovery_tp20]")?;
         writeln!(out, "addresses = [{}]", addresses.join(", "))?;
     }
+    if let Some(table) = discovery_extended {
+        write_discovery_extended(out, table)?;
+    }
     if let Some(GatewayList {
         module,
         addresses,
@@ -160,6 +165,20 @@ fn write_profile(out: &mut String, profile: &Profile, comments: &Comments) -> fm
         writeln!(out, "]")?;
     }
     Ok(())
+}
+
+fn write_discovery_extended(out: &mut String, table: &DiscoveryExtended) -> fmt::Result {
+    let &DiscoveryExtended {
+        request_id,
+        reply_id,
+        first_address,
+        last_address,
+    } = table;
+    writeln!(out, "\n[discovery_extended]")?;
+    writeln!(out, "request_id = 0x{request_id:03X}")?;
+    writeln!(out, "reply_id = 0x{reply_id:03X}")?;
+    writeln!(out, "first_address = 0x{first_address:02X}")?;
+    writeln!(out, "last_address = 0x{last_address:02X}")
 }
 
 fn write_vin(out: &mut String, vin: &VinRule) -> fmt::Result {
