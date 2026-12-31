@@ -277,16 +277,28 @@ struct Init {
     _hi: u32,
 }
 
+// Read from a `String`: serde also reads a unit variant from `{"name": null}`.
 #[derive(Clone, Copy, Deserialize)]
+#[serde(try_from = "String")]
 enum Bus {
-    #[serde(rename = "9141-2")]
     Iso9141,
-    #[serde(rename = "14230")]
     Iso14230,
-    #[serde(rename = "15765-4-11bit")]
     Can11,
-    #[serde(rename = "15765-4-29bit")]
     Can29,
+}
+
+impl TryFrom<String> for Bus {
+    type Error = &'static str;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        match name.as_str() {
+            "9141-2" => Ok(Self::Iso9141),
+            "14230" => Ok(Self::Iso14230),
+            "15765-4-11bit" => Ok(Self::Can11),
+            "15765-4-29bit" => Ok(Self::Can29),
+            _ => Err("proto is none of 9141-2, 14230, 15765-4-11bit and 15765-4-29bit"),
+        }
+    }
 }
 
 // A `filter` or `dbgfilter`.
