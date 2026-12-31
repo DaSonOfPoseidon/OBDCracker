@@ -63,7 +63,7 @@ what the descriptor positions mean is Audi's, so a pattern would be a guess.
 | `vag_address` | The VAG diagnostic address (`01` engine, `19` gateway), on VAG cars only. Unique. |
 | `request_id`, `response_id` | The 11-bit CAN IDs requests go to and the module answers on. Both in 0x700..=0x7FF and not the OBD-II broadcast 0x7DF. A CAN ID may be shared only by modules that each have an `extended_address`, all different. |
 | `protocol` | `uds` (ISO 14229 on ISO-TP), `kwp2000` (ISO 14230 on ISO-TP) or `tp20` (VW TP2.0 transport with KWP2000). Nothing reads a `kwp2000` module yet; a `tp20` module can be read through `tp20::ChannelSession` (#142), but scan doesn't read the profile's `tp20` modules yet (#170). The simulator only simulates `uds` modules from a fixture. |
-| `extended_address` | The sub-address byte for ISO-TP extended addressing, if the module uses it. 0x01 to 0x07 and 0x10 to 0x1F are refused ([why](safety.md#addressing)). A policy narrowed to the profile reaches the module only with this byte. The raw CAN backends and the simulator can send to it; the ELM327/STN driver and the CLI can't yet (#112). |
+| `extended_address` | The sub-address byte for ISO-TP extended addressing, if the module uses it. 0x01 to 0x07 and 0x10 to 0x1F are refused ([why](safety.md#addressing)). A policy narrowed to the profile reaches the module only with this byte. The raw CAN backends, the simulator and the [ELM327/STN driver](elm327.md#sub-addressed-modules) can send to it; the CLI can't yet (#112). |
 | `[[module.did]]` | The data identifiers the module can read beyond the standard ones. |
 | `[[module.dtc]]` | The manufacturer's names for some of the module's DTCs ([below](#dtc-names)). |
 
@@ -272,8 +272,8 @@ credits it, and none of it is in this repo.
   request ID, with the extended address after it where there is one (`module 750 2A`).
 - **Not drafted:** discovery ranges, `[vin]`, the gateway list, VAG addresses, DTC names and extended data layouts.
 
-No command reads a module with an extended address (#112: the raw CAN backends and the simulator can send to one, the
-ELM327/STN driver can't yet) or a `kwp2000` one yet: `scan` skips both, and `fingerprint` refuses a profile whose
+No command reads a module with an extended address (#112: the library's transports can send to one, the commands
+don't yet) or a `kwp2000` one yet: `scan` skips both, and `fingerprint` refuses a profile whose
 `engine` or `transmission` is one. An engine or transmission listed as `kwp2000` may still
 answer UDS identification reads; change its `protocol` to `uds` to try it.
 

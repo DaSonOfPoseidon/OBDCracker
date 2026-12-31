@@ -49,6 +49,10 @@ every plain ELM327, and an STN below 115200 baud. A dry run has no adapter to ju
 other broadcast whose ECUs send multi-frame replies, sent by a library caller, can still overflow a slow link, which
 the driver reports as `BUFFER FULL`.
 
+Sub-addressed modules (Toyota's behind 0x750) get requests of up to 6 bytes, with `STCAF 2` on an STN chip and
+`AT CEA` otherwise, which then needs an adapter that echoes as it reads ([details](elm327.md#sub-addressed-modules)).
+Tested against the fake adapter only: no real adapter or car has confirmed it.
+
 It sends VW TP2.0 frames raw (`AT CAF0`), and only on an adapter that echoes each character as it reads it, such as
 the OBDLink EX; whole-line echoers, such as many clones, can't send them. On an open channel it stops the adapter
 listening to send each ACK in time, rather than wait out its timeout, and keeps adaptive timing off so it listens for

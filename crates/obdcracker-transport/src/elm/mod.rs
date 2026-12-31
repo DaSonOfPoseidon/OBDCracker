@@ -129,6 +129,10 @@ const INTERRUPT: &[u8] = b"X";
 // The programmable parameter that holds the byte the adapter pads a short CAN frame with
 // (datasheet p. 68).
 const FILLER_PP: u8 = 0x26;
+// The programmable parameter that holds the tester address, which `AT TA` overrides, and its
+// factory value (datasheet p. 58).
+const TESTER_PP: u8 = 0x06;
+const FACTORY_TESTER: u8 = 0xF1;
 /// The longest the driver lets pass between two frames of a request it sends in segments,
 /// measured from the carriage return of the frame before (or from reading the flow control, for
 /// the first consecutive frame): half of ISO 15765-2's `N_Cr`, 1 s. A frame that would go later is
@@ -200,6 +204,12 @@ impl StnSegmenting {
 /// ([`docs/design/elm-caf0-segmenting.md`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/design/elm-caf0-segmenting.md)).
 /// Anything else is refused before anything is written. Multi-frame replies are reassembled per
 /// module, for up to 16 modules per request.
+///
+/// A request to a sub-addressed module ([`Target::PhysicalExtended`]) is one frame, so up to 6
+/// bytes. An STN uses `STCAF`; another adapter, or an STN without it, uses `AT CEA`, and must
+/// have shown that it echoes each character. Both are turned off before anything else is sent
+/// or heard. See
+/// [`docs/elm327.md#sub-addressed-modules`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/elm327.md#sub-addressed-modules).
 /// Replies still arriving at the next request are dropped and reported as [`LinkEvent`]s,
 /// along with every command sent ([`Transport::take_events`]).
 ///
@@ -237,7 +247,15 @@ pub struct Elm<L> {
     drained: Instant,
     // When the request in progress was sent, and what `printed` was then.
     sent: Option<(Instant, u64)>,
-    header: Option<u32>,
+    // The header in effect, and the extended address it was set for.
+    header: Option<(u32, Option<u8>)>,
+    // The extended address the adapter puts first in every frame it sends, if it is in extended
+    // addressing: the request in progress went to that module.
+    sub_address: Option<u8>,
+    // Whether the STN takes `STCAF`: `None` until the first was tried.
+    stcaf: Option<bool>,
+    // The tester address `AT TA` puts back (PP 06).
+    tester: u8,
     // Whether the adapter is on 29-bit CAN (`ATSP7`) rather than 11-bit (`ATSP6`, the setup's).
     bits29: bool,
     // Whether the adapter sends raw frames ([`RAW_ON`]), for VW TP2.0.
@@ -378,8 +396,9 @@ struct Sender {
 enum Flow {
     // To the ID ISO 15765-4 gives, for the OBD-II IDs, with no gap between frames
     Standard,
-    // To this request ID, with this gap between frames (STmin, ms)
-    To(u32, u8),
+    // To this request ID, with this gap between frames (STmin, ms), and first the extended
+    // address of the module behind it
+    To(u32, u8, Option<u8>),
 }
 
 // What is known of an STN's batched commands (`STBC`).
@@ -446,6 +465,9 @@ impl<L: Link> Elm<L> {
             drained: Instant::now(),
             sent: None,
             header: None,
+            sub_address: None,
+            stcaf: None,
+            tester: FACTORY_TESTER,
             bits29: false,
             raw: false,
             segmenting: false,
@@ -693,6 +715,9 @@ impl<L: Link> Elm<L> {
                 seen.push(pp);
                 if pp == FILLER_PP {
                     filler = Some(if on { value } else { 0x00 });
+                }
+                if pp == TESTER_PP && on {
+                    self.tester = value;
                 }
                 if let Some((_, default, what)) = KEPT_DEFAULTS.iter().find(|(p, ..)| *p == pp)
                     && on
@@ -1411,13 +1436,24 @@ impl<L: Link> Elm<L> {
     fn feed(&mut self, source: u32, data: &[u8], line: &str) -> Option<Response> {
         let number = self.hear(line);
         let bus_time = self.bus_time();
+        let address = self.sub_address;
+        // A line from the reply ID with another module's address byte, or none, is no part of
+        // this module's reply: it changes nothing and stays unread.
+        let pci = match (address, data) {
+            (None, data) => data.first().copied(),
+            (Some(address), &[first, pci, ..]) if first == address => Some(pci),
+            (Some(_), _) => return None,
+        };
         let index = match self.senders.iter().position(|s| s.id == source) {
             Some(index) => index,
             None if self.senders.len() < MAX_SENDERS => {
                 let buf = vec![0; MAX_SHORT_PAYLOAD];
                 self.senders.push(Sender {
                     id: source,
-                    reassembler: Reassembler::new(buf, Addressing::Normal),
+                    reassembler: Reassembler::new(
+                        buf,
+                        address.map_or(Addressing::Normal, Addressing::Extended),
+                    ),
                     lines: Vec::new(),
                 });
                 self.senders.len() - 1
@@ -1426,14 +1462,16 @@ impl<L: Link> Elm<L> {
         };
         let sender = &mut self.senders[index];
         // A single or first frame starts a new transfer, abandoning any unfinished one.
-        if data.first().is_some_and(|pci| pci >> 4 <= 1) {
+        if pci.is_some_and(|pci| pci >> 4 <= 1) {
             sender.lines.clear();
         }
         sender.lines.push(number);
         // A bad frame drops only its module's transfer.
         match sender.reassembler.feed(data) {
             Ok(Progress::Complete(payload)) => {
-                let reply = Response::new(source, payload.to_vec()).at_bus_time(bus_time);
+                let reply = Response::new(source, payload.to_vec())
+                    .with_address(address)
+                    .at_bus_time(bus_time);
                 let used = std::mem::take(&mut sender.lines);
                 let kept = self.heard.len();
                 self.heard.retain(|(number, ..)| !used.contains(number));
@@ -1498,32 +1536,44 @@ impl<L: Link> Elm<L> {
         let target = request.target();
         let id = target.can_id();
         let bits29 = target.is_29_bit();
+        let address = target.extended_address();
         self.set_width(bits29)?;
-        if self.header != Some(id) {
+        if self.header != Some((id, address)) {
             if bits29 {
                 // Each keeps two non-hex letters, so no flipped bit makes a bus request.
                 self.expect_ok(&format!("ATCP{:02X}", id >> 24))?;
                 self.expect_ok(&format!("ATSH{:06X}", id & 0x00FF_FFFF))?;
+            } else if address.is_some() && self.early_echo.is_none() {
+                // `AT CEA` needs to know whether the adapter echoes each character, and on a new
+                // connection this command is what shows it.
+                self.checked_ok(&format!("ATSH{id:03X}"))?;
             } else {
                 self.expect_ok(&format!("ATSH{id:03X}"))?;
             }
-            self.header = Some(id);
+            self.header = Some((id, address));
+        }
+        if let Some(address) = address {
+            self.enter_sub_address(address)?;
         }
         // See docs/elm327.md#flow-control-per-target.
         let gap = st_min(self.pace, bits29);
         let flow = if self.raw {
             self.flow.unwrap_or(Flow::Standard)
-        } else if !bits29 && (id == 0x7DF || (gap == 0 && (0x7E0..=0x7E7).contains(&id))) {
+        } else if address.is_none()
+            && !bits29
+            && (id == 0x7DF || (gap == 0 && (0x7E0..=0x7E7).contains(&id)))
+        {
             Flow::Standard
         } else {
-            Flow::To(id, gap)
+            Flow::To(id, gap, address)
         };
         if self.flow != Some(flow) {
             match flow {
                 Flow::Standard => self.expect_ok("ATFCSM0")?,
-                Flow::To(id, gap) => {
+                Flow::To(id, gap, address) => {
                     self.expect_ok(&can_id_command("ATFCSH", id))?;
-                    self.expect_ok(&format!("ATFCSD3000{gap:02X}"))?;
+                    let address = address.map_or_else(String::new, |a| format!("{a:02X}"));
+                    self.expect_ok(&format!("ATFCSD{address}3000{gap:02X}"))?;
                     self.expect_ok("ATFCSM1")?;
                 }
             }
@@ -1548,6 +1598,88 @@ impl<L: Link> Elm<L> {
             self.filter = filter;
         }
         Ok(())
+    }
+
+    // Puts the adapter in extended addressing for the module at `address`, both ways
+    // (docs/elm327.md#sub-addressed-modules): `STCAF 2` where an STN takes it, else `AT TA` and
+    // `AT CEA`. The address is recorded only once the adapter has said `OK`; every other answer
+    // but a `?` it can't have acted on ends the driver.
+    fn enter_sub_address(&mut self, address: u8) -> Result<(), Error> {
+        if self.sub_address == Some(address) {
+            return Ok(());
+        }
+        if self.stn.is_some() && self.stcaf != Some(false) {
+            let command = format!("STCAF 2,{address:02X}");
+            let lines = self.command(&command)?;
+            if lines.iter().map(String::as_str).eq(["OK"]) {
+                self.stcaf = Some(true);
+                self.sub_address = Some(address);
+                return Ok(());
+            }
+            // Only the first one says the firmware lacks the command.
+            if self.stcaf.is_some() || !lines.iter().map(String::as_str).eq(["?"]) {
+                return Err(self.break_down(self.refusal(&command, &lines)));
+            }
+            self.stcaf = Some(false);
+        }
+        // Before `AT TA`: an adapter that can't take `AT CEA` isn't changed at all.
+        if self.early_echo != Some(true) {
+            return Err(Error::Adapter(
+                "a sub-addressed module needs an adapter with STCAF (an OBDLink), or one that \
+                 echoes each character as it reads it, to set AT CEA safely; this one hasn't \
+                 shown it does, so nothing was sent to the module"
+                    .into(),
+            ));
+        }
+        // Replies start with the module's own address, so it is the tester address too.
+        self.expect_ok(&format!("ATTA{address:02X}"))?;
+        // Its `T` is its only non-hex letter, so it is written like `AT CAF0`.
+        let command = format!("ATCEA{address:02X}");
+        let lines = self.guarded_answer(&command)?;
+        if lines.iter().map(String::as_str).eq(["OK"]) {
+            self.sub_address = Some(address);
+            return Ok(());
+        }
+        // `?`: the adapter didn't act on it, so from normal addressing it is still there.
+        if self.sub_address.is_none() && lines.iter().map(String::as_str).eq(["?"]) {
+            self.restore_tester()?;
+            return Err(Error::Adapter(
+                "the adapter doesn't support AT CEA, so it can't address a sub-addressed \
+                 module; nothing was sent to it"
+                    .into(),
+            ));
+        }
+        Err(self.break_down(self.refusal(&command, &lines)))
+    }
+
+    // Back to normal addressing, if the adapter isn't in it. A command that fails ends the
+    // driver, so no request can follow with the address still on.
+    fn leave_sub_address(&mut self) -> Result<(), Error> {
+        if self.sub_address.is_none() {
+            return Ok(());
+        }
+        if self.stcaf == Some(true) {
+            self.expect_ok("STCAF 0")?;
+        } else {
+            self.guarded_command("ATCEA")?;
+            self.restore_tester()?;
+        }
+        self.sub_address = None;
+        Ok(())
+    }
+
+    fn restore_tester(&mut self) -> Result<(), Error> {
+        self.expect_ok(&format!("ATTA{:02X}", self.tester))
+    }
+
+    // `expect_ok`, with the echo checked before the carriage return, which also shows whether
+    // the adapter echoes each character (`checked_answer`).
+    fn checked_ok(&mut self, command: &str) -> Result<(), Error> {
+        let lines = self.checked_answer(command)?;
+        if lines.iter().map(String::as_str).eq(["OK"]) {
+            return Ok(());
+        }
+        Err(self.break_down(self.refusal(command, &lines)))
     }
 
     // What must hold before anything is written for a request sent as `STPX`: the adapter has
@@ -1720,8 +1852,25 @@ fn to_one_known_module(request: &Approved) -> bool {
     request.reply_id().is_some()
         && matches!(
             request.target(),
-            Target::Physical(_) | Target::Physical29(_)
+            Target::Physical(_) | Target::Physical29(_) | Target::PhysicalExtended { .. }
         )
+}
+
+// A sub-addressed request goes as one frame: neither manual says how `STPX` or `AT CAF0` combine
+// with an extended address.
+fn check_sub_address_length(request: &Approved) -> Result<(), Error> {
+    let Some(address) = request.target().extended_address() else {
+        return Ok(());
+    };
+    let most = Addressing::Extended(address).max_single_frame();
+    let len = request.payload().len();
+    if len <= most {
+        return Ok(());
+    }
+    Err(Error::Adapter(format!(
+        "a {len}-byte request doesn't fit one frame: an ELM327 or STN adapter sends at most {most} \
+         bytes to a sub-addressed module"
+    )))
 }
 
 // `7F xx 78`: the module is busy and answers again later. Any longer or odd reply that carries
@@ -1762,8 +1911,9 @@ fn answered_after_ack(request: &Approved) -> bool {
 
 impl<L: Link> Transport for Elm<L> {
     fn send(&mut self, request: &Approved) -> Result<(), Error> {
-        crate::refuse_sub_address(request)?;
         let payload = request.payload();
+        check_sub_address_length(request)?;
+        let address = request.target().extended_address();
         // A TP2.0 channel frame goes out as it is, with CAN auto formatting off.
         let raw = request.protocol() == Protocol::Tp20Channel;
         let single = Addressing::Normal.max_single_frame();
@@ -1805,6 +1955,11 @@ impl<L: Link> Transport for Elm<L> {
         // request's answer.
         if self.responses_off {
             self.restore_responses()?;
+        }
+        // Before any mode, width or header change for a request without an extended address;
+        // `set_target` handles the ones with.
+        if address.is_none() {
+            self.leave_sub_address()?;
         }
         // A single frame written in `CAF0` would go out raw, with no PCI byte, so every request
         // that isn't sent in segments finds `AT CAF0` off (section 8).

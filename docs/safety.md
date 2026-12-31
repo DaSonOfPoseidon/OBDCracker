@@ -72,13 +72,16 @@ clearing requests it may let a module accept stay locked by their own tiers.
   byte, the first data byte of every frame both ways (Toyota's body modules share `0x750`/`0x758`). Each is its own
   target (`Target::physical_extended`): the request ID follows the 11-bit rule above, and only a policy narrowed to
   that ID and address approves it. Addresses `0x01..=0x07` and `0x10..=0x1F` are always refused, since a module on
-  the same ID with normal addressing would act on them. It reads `0x01..=0x07` as a frame's length, and `01 04 ...`
-  is OBD-II mode 04, which clears DTCs. It reads `0x10..=0x1F` as the start of a multi-frame message: it would answer
+  the same ID with normal addressing could act on them. It reads `0x01..=0x07` as a frame's length, and `01 04 ...`
+  is OBD-II mode 04, which clears DTCs. It reads `0x11..=0x1F` as the start of a multi-frame message: it would answer
   with flow control and wait for more frames, which later requests to addresses such as `0x21` and `0x22` could look
-  like.
+  like. `0x10` starts one too when the byte after it makes a length over 7, as in the first frame of a segmented
+  request (`10 10 ..`); before a single frame's length byte it makes a length of 1 to 7, which ISO 15765-2 ignores.
 - **Who sends to an extended address:** the raw CAN backends (gs_usb, SocketCAN) and the simulator put the address
-  first in every frame, flow control included, and give it on the reply. The ELM327/STN driver can't yet (#112): it
-  refuses such a request before writing anything. `DryRun` prints its frames, address byte first.
+  first in every frame, flow control included, and give it on the reply. The ELM327/STN driver has the adapter do the
+  same, for requests of one frame only, and turns that off before any other request
+  ([elm327.md](elm327.md#sub-addressed-modules); no real adapter or car has confirmed it). `DryRun` prints its
+  frames, address byte first.
 - **Narrowing to a profile:** a request must go to one of its modules' request IDs, with that module's extended
   address or none as it has, never to a reply ID. An extended address goes with 11-bit IDs only, and a request ID is
   used either with addresses or without. A module's reply ID must have its request ID's width: for 11-bit,

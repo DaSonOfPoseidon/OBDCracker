@@ -80,6 +80,8 @@ impl<L: Link> Elm<L> {
             self.segmenting = false;
             self.sync_adaptive()?;
         }
+        // `AT CEA` and `STCAF` would hide every frame that doesn't start with their address.
+        self.leave_sub_address()?;
         self.set_width(filter.is_29_bit())?;
         if !self.raw {
             for command in RAW_ON {

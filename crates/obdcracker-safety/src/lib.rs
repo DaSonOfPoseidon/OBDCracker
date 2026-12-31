@@ -71,8 +71,8 @@ pub enum Target {
     /// An open VW TP2.0 channel: the 11-bit ID the module gave the tester to send on.
     Tp20Channel(u32),
     /// One of the modules behind an 11-bit request ID that they share, told apart by the ISO-TP
-    /// extended address: the first data byte of every frame to it and from it. The raw-CAN
-    /// backends and the simulator send to one; the ELM327/STN driver refuses it for now. See
+    /// extended address: the first data byte of every frame to it and from it. The ELM327/STN
+    /// driver sends it requests of one frame only (6 bytes). See
     /// [`docs/safety.md#addressing`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/safety.md#addressing).
     PhysicalExtended {
         /// The CAN ID the request is sent to.

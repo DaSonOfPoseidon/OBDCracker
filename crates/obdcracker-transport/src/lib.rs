@@ -58,19 +58,6 @@ pub use raw::gsusb;
 pub use raw::socketcan;
 pub use session::{ExtendedSession, Left, S3, SessionError};
 
-// For a transport that can't put an extended-address byte in its frames yet (#112). It is called
-// before anything is written to the adapter or the bus, or any setting changes.
-fn refuse_sub_address(request: &Approved) -> Result<(), Error> {
-    if request.target().extended_address().is_some() {
-        return Err(Error::Adapter(
-            "this transport can't send to a sub-addressed module (ISO-TP extended addressing) \
-             yet, so nothing was sent"
-                .to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 /// A reply from one module: the CAN ID it came from, its extended address if it has one, and its
 /// reassembled payload.
 ///
