@@ -5664,4 +5664,34 @@ last_address = 0x41
             ],
         );
     }
+
+    #[test]
+    fn a_discovery_range_of_only_shared_ids_says_so() {
+        let range = |first: u32, last: u32, more: &str| {
+            format!(
+                "{PROFILE}\n[discovery]\nfirst_request_id = {first}\nlast_request_id = {last}\n\
+                 reply_offset = 0x8\n{more}"
+            )
+        };
+        for (profile, words, message) in [
+            (
+                range(0x750, 0x750, ""),
+                &["scan", "--discover"][..],
+                "--discover has nothing to ask",
+            ),
+            // The wide range is 750 alone.
+            (
+                range(0x748, 0x74F, "wide_last_request_id = 0x750\n"),
+                &["scan", "--discover", "--wide"],
+                "--wide has nothing to ask",
+            ),
+        ] {
+            let (out, stdout) = dry_run("ext-shared", &profile, words);
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{words:?}: {error}");
+            assert!(stdout.is_empty(), "{stdout}");
+            assert!(error.contains(message), "{error}");
+            assert!(!error.contains("has none"), "{error}");
+        }
+    }
 }

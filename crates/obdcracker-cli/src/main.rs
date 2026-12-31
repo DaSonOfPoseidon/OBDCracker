@@ -2933,14 +2933,31 @@ fn discovery_setup(
         ));
     };
     let candidates = profile.candidates();
-    if candidates.is_empty() {
+    if profile.discovery.is_none() {
         return Err(usage(format!(
             "--discover needs a profile with a discovery range, and {name} has none"
         )));
     }
-    if wide && profile.wide_candidates(&[]).is_empty() {
+    if candidates.is_empty() {
+        return Err(usage(format!(
+            "--discover has nothing to ask: every ID in {name}'s discovery range is one that \
+             modules behind an extended address use, or is answered on a listed module's request \
+             ID"
+        )));
+    }
+    if wide
+        && profile
+            .discovery
+            .is_none_or(|range| range.wide_last_request_id.is_none())
+    {
         return Err(usage(format!(
             "--wide needs a profile with a wide discovery range, and {name} has none"
+        )));
+    }
+    if wide && profile.wide_candidates(&[]).is_empty() {
+        return Err(usage(format!(
+            "--wide has nothing to ask: every ID in {name}'s wide discovery range is an OBD-II \
+             one, one a listed module or [discovery_extended] uses, or one answered past 0x7FF"
         )));
     }
     let patient =
