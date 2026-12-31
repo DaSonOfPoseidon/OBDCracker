@@ -1622,40 +1622,61 @@ fn sweep_refuses_bad_ranges_modules_and_a_missing_profile() {
 
 #[test]
 fn sim_dtc_reads_snapshots_then_extended_data() {
-    // The A7's modules were only ever asked 19 02, so the sim's gateway refuses 19 04 and 06 as
-    // not supported, and the refusal of the first doesn't stop the second.
-    let log = temp_log("dtc");
-    let out = obdcracker(&[
-        "--sim",
-        "a7",
-        "--audit-log",
-        log.to_str().unwrap(),
-        "dtc",
-        "--module",
-        "gateway",
-        "--code",
-        "0016A0",
-    ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    for what in ["snapshots", "extended data"] {
-        let line = format!(
-            "77A gateway DTC 0016A0 {what} (service 0x19 refused: subfunction not supported (0x12))"
+    // The car's gateway refused 0016A0's snapshots and had no extended records for it (#349). No
+    // reply is recorded for the instruments, so the sim refuses both as not supported. A refusal of
+    // the first read doesn't stop the second.
+    let unsupported = "(service 0x19 refused: subfunction not supported (0x12))";
+    for (module, id, response, snapshots, extended) in [
+        (
+            "gateway",
+            "710",
+            "77A",
+            "(service 0x19 refused: incorrect message length or invalid format (0x13))",
+            ": none (status 01, failed)",
+        ),
+        (
+            "instruments",
+            "714",
+            "77E",
+            unsupported,
+            &format!(" {unsupported}"),
+        ),
+    ] {
+        let log = temp_log(&format!("dtc-{module}"));
+        let out = obdcracker(&[
+            "--sim",
+            "a7",
+            "--audit-log",
+            log.to_str().unwrap(),
+            "dtc",
+            "--module",
+            module,
+            "--code",
+            "0016A0",
+        ]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
         );
-        assert!(stdout.lines().any(|l| l == line), "{line:?} in:\n{stdout}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in [
+            format!("{response} {module} DTC 0016A0 snapshots {snapshots}"),
+            format!("{response} {module} DTC 0016A0 extended data{extended}"),
+        ] {
+            assert!(stdout.lines().any(|l| l == line), "{line:?} in:\n{stdout}");
+        }
+        let audit = std::fs::read_to_string(&log).unwrap();
+        let sent: Vec<&str> = audit
+            .lines()
+            .filter(|l| l.contains(r#""dir":"tx""#))
+            .collect();
+        assert_eq!(sent.len(), 2, "{audit}");
+        for (line, payload) in sent.iter().zip(["19 04", "19 06"]) {
+            let tx = format!(r#""id":"{id}","payload":"{payload} 00 16 A0 FF""#);
+            assert!(line.contains(&tx), "{tx} in {line}");
+        }
     }
-    let audit = std::fs::read_to_string(&log).unwrap();
-    let sent: Vec<&str> = audit
-        .lines()
-        .filter(|l| l.contains(r#""dir":"tx""#))
-        .collect();
-    assert_eq!(sent.len(), 2, "{audit}");
-    assert!(sent[0].contains(r#""id":"710","payload":"19 04 00 16 A0 FF""#));
-    assert!(sent[1].contains(r#""id":"710","payload":"19 06 00 16 A0 FF""#));
 }
 
 #[test]
@@ -1965,12 +1986,12 @@ fn sim_scan_compares_the_gateways_list_with_the_modules_that_answered() {
         .lines()
         .find(|l| l.starts_with("gateway lists "))
         .unwrap_or_else(|| panic!("no gateway list in:\n{stdout}"));
-    // The profile's VAG addresses 01, 02, 19, 82, 17, 03, 13, 8B, 3B, 44, 8E, 15, 08, 28, 53, 55, 6C,
+    // The profile's VAG addresses 01, 02, 19, 82, 17, 03, 10, 13, 8B, 3B, 44, 8E, 15, 08, 28, 53, 55, 6C,
     // 6D, 84, 85, 8F, 90 and AC answer; the gateway lists 17 and 03 twice, so each counts for both of its slots.
     // The profile's 12 TP2.0 modules aren't probed without --discover-tp20, so they're not tried.
     assert_eq!(
         summary,
-        "gateway lists 73 installed modules: 25 found, 12 not tried, 36 not in profile"
+        "gateway lists 73 installed modules: 26 found, 12 not tried, 35 not in profile"
     );
     // The A7 profile has no module for 22 (request 0x71D) or 34 (request 0x755), and 05 is one of its TP2.0
     // modules. Its TP2.0 number 22 is another module, the driver's door.
@@ -1983,8 +2004,8 @@ fn sim_scan_compares_the_gateways_list_with_the_modules_that_answered() {
     }
     // The modules the profile gives an address no longer show up as not in profile.
     for address in [
-        "03", "13", "3B", "44", "8B", "8E", "08", "15", "28", "53", "55", "6C", "6D", "84", "85",
-        "8F", "90", "AC",
+        "03", "10", "13", "3B", "44", "8B", "8E", "08", "15", "28", "53", "55", "6C", "6D", "84",
+        "85", "8F", "90", "AC",
     ] {
         let prefix = format!("  {address} not in profile");
         assert!(
@@ -2030,7 +2051,7 @@ fn sim_scan_with_tp20_discovery_calls_the_listed_addresses_it_tried_silent() {
         stdout
             .lines()
             .any(|l| l
-                == "gateway lists 73 installed modules: 25 found, 12 silent, 36 not in profile"),
+                == "gateway lists 73 installed modules: 26 found, 12 silent, 35 not in profile"),
         "{stdout}"
     );
     assert!(stdout.lines().any(|l| l == "  05 silent"), "{stdout}");
@@ -2113,7 +2134,7 @@ fn a_module_that_answers_on_tp20_is_found_in_the_gateways_list_by_its_vag_addres
         "TP2.0 52 F187 4G0035082G",
         "TP2.0 20 F187 4H0907063CG",
         // Two more than without them: the radio is 56 in the gateway's list, the electrics 09.
-        "gateway lists 73 installed modules: 27 found, 10 silent, 36 not in profile",
+        "gateway lists 73 installed modules: 28 found, 10 silent, 35 not in profile",
         // The list's own 52 and 20 are other modules: the passenger door, whose number 23 didn't
         // answer, and one the profile doesn't have.
         "  52 silent",
@@ -3346,9 +3367,10 @@ mod json {
         assert_eq!(result["module"]["name"], "gateway");
         assert_eq!(result["dtc"], "0016A0");
         assert_eq!(result["record"], "FF");
-        let refused = json!({"error": {"Reply": {"Negative": {"sid": "19", "nrc": "12"}}}});
+        let refused = json!({"error": {"Reply": {"Negative": {"sid": "19", "nrc": "13"}}}});
         assert_eq!(result["detail"]["snapshots"], refused);
-        assert_eq!(result["detail"]["extended_data"], refused);
+        let none = json!({"value": {"status": "01", "records": ""}});
+        assert_eq!(result["detail"]["extended_data"], none);
         assert_eq!(result["detail"]["out_of_step"], false);
     }
 

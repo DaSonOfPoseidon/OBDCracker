@@ -321,7 +321,7 @@ reading the gateway's installed-module list and comparing it with the modules it
 `--discover-tp20`; without it the 12 `silent` addresses are `not tried`):
 
 ```
-gateway lists 73 installed modules: 25 found, 12 silent, 36 not in profile
+gateway lists 73 installed modules: 26 found, 12 silent, 35 not in profile
   05 silent
   34 not in profile (request 0x755)
   22 not in profile (request 0x71D)
@@ -338,9 +338,9 @@ twice. The statuses:
 - `not in profile`: no profile module has that VAG address. That includes a module the profile lists without a
   `vag_address`.
 
-A `found` module is only as certain as its profile address. On the A7, twelve addresses (airbag 15, climate 08, rear
+A `found` module is only as certain as its profile address. On the A7, thirteen addresses (airbag 15, climate 08, rear
 climate 28, parking brake 53, headlight range 55, top view 6C, rear lid 6D, night vision 84, camera 85, belt tensioners
-8F and 90, scr AC) are each the module's own claim, not confirmed by the gateway's list
+8F and 90, scr AC, parking aid 10) are each the module's own claim, not confirmed by the gateway's list
 ([profiles](profiles.md#gateway-list)).
 
 If the list can't be read, scan prints a `warning:` and its result and exit status are unchanged. `--dry-run` says

@@ -332,6 +332,7 @@ fn a7_profile_pins_the_modules_own_claimed_vag_addresses() {
         ("climate", 0x08, 0x746),
         ("parking brake", 0x53, 0x752),
         ("headlight range", 0x55, 0x754),
+        ("parking aid", 0x10, 0x70A),
     ] {
         let module = a7.module(name).unwrap_or_else(|| panic!("{name} missing"));
         assert_eq!(module.vag_address, Some(address), "{name}");

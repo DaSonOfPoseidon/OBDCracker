@@ -4,7 +4,7 @@
 # (#49) confirmed them. The rest are what `scan --discover` found in the third (#54, engine idling).
 # Every module answered on its request and reply IDs: a VAG reply ID is the request ID + 0x6A,
 # except for the OBD-II pairs. A module's VAG address is given where a source names it for the
-# module, or for twelve of them where its own claim does. The head-up display's 0x82 is from an
+# module, or for thirteen of them where its own claim does. The head-up display's 0x82 is from an
 # Audi bulletin (J898, "diag. addr. 0082").
 # Brakes 03, acc 13, acc 2 8B, sensor cluster 3B, steering 44 and image processing 8E are from the
 # gateway's installed-module list in car session 6 (#124): its 2A2A table gives each address and its
@@ -15,8 +15,9 @@
 # 10 (#304). Car session 12 (#334) read each module's F197 and F19E at that CAN ID, and they match the
 # module the profile names. Rear climate 28, top view 6C, night vision 84, camera 85, belt tensioners 8F
 # and 90 and scr AC are matched the same way, by the F197 and F19E in `tests/data/a7-did-replies.txt`.
-# The gateway's 2A2C table still doesn't confirm the addresses themselves (#231); docs/profiles.md names
-# the scans and the bulletin that do. The parking aid has none yet: C7 VCDS scans have it at 10 (#231).
+# Parking aid 10 is matched by its F19E there, EV_EPHVA18AU57X0000, which C7 VCDS scans show at
+# address 10. The gateway's 2A2C table still doesn't confirm these addresses themselves (#231);
+# docs/profiles.md names the scans and the bulletin that do.
 # Standard identification DIDs (0xF180..=0xF19F) need no entry; they're listed here to give their
 # length, which lets a scan read several in one request. Each length is the data (not the whole
 # reply) this car's module sent in #49 or #54, so it holds for these ECU variants (part numbers),
@@ -346,6 +347,7 @@ name = "parking aid"
 request_id = 0x70A
 response_id = 0x774
 protocol = "uds"
+vag_address = 0x10
 
 [[module.did]]
 id = 0xF187
