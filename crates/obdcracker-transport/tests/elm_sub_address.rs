@@ -845,17 +845,21 @@ mod failures {
         std::thread::scope(|scope| {
             for adapter in ADAPTERS {
                 for (at, write) in clean_writes(adapter) {
-                    scope.spawn(move || {
-                        // A digit becomes another, and a letter another letter.
-                        for index in 0..write.len().saturating_sub(1) {
-                            let mut elm = adapter.connect(car());
-                            elm.link_mut().corrupt_write_at = Some((at, index, 0x01));
-                            only_own_frames(
-                                &mut elm,
-                                &format!("{adapter:?}, write {at}, byte {index}"),
-                            );
-                        }
-                    });
+                    // A thread a bit: most of the time is spent waiting out timeouts.
+                    for bit in 0..8 {
+                        let length = write.len();
+                        scope.spawn(move || {
+                            // The carriage return too: without it the next write joins this line.
+                            for index in 0..length {
+                                let mut elm = adapter.connect(car());
+                                elm.link_mut().corrupt_write_at = Some((at, index, 1 << bit));
+                                only_own_frames(
+                                    &mut elm,
+                                    &format!("{adapter:?}, write {at}, byte {index}, bit {bit}"),
+                                );
+                            }
+                        });
+                    }
                 }
             }
         });
