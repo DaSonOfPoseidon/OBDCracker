@@ -5273,4 +5273,44 @@ extended_address = 0x5F
         assert!(out.status.success(), "{stdout}");
         has(&stdout, &["750 2A 03 22 F1 87"]);
     }
+
+    // A scan's audit log drafts a profile that finds the same modules again.
+    #[test]
+    fn a_scans_log_drafts_a_profile_that_scans_the_same_modules() {
+        let (_, _, stderr, audit) = run("sub-draft", &["scan"]);
+        assert!(!audit.is_empty(), "{stderr}");
+        let log = profile_file("sub-draft-log", &audit);
+        let out = obdcracker(&["profile", "draft", log.to_str().unwrap()]);
+        let _ = std::fs::remove_file(&log);
+        let drafted = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let profile = profile_file("sub-drafted", &drafted);
+        let log = temp_log("sub-drafted");
+        let addr = car().to_string();
+        let out = obdcracker(&[
+            "--tcp",
+            &addr,
+            "--profile",
+            profile.to_str().unwrap(),
+            "--audit-log",
+            log.to_str().unwrap(),
+            "scan",
+        ]);
+        let _ = std::fs::remove_file(&log);
+        let _ = std::fs::remove_file(&profile);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{drafted}");
+        has(
+            &stdout,
+            &[
+                "758/2A module 750/2A F187 GEAR",
+                "758/40 module 750/40 F187 CAM",
+            ],
+        );
+    }
 }
