@@ -248,7 +248,8 @@ enum Command {
     Scan {
         /// First look for modules the profile doesn't list: read the part number (UDS 0x22 F187)
         /// from each request ID in the profile's discovery range (on the A7, 0x700 to 0x769), but
-        /// not from an ID that another one is answered on, then scan those that answer too
+        /// not from an ID that another one is answered on, then scan those that answer too. In any
+        /// discovery pass, a listed module that isn't UDS is only reported
         #[arg(long)]
         discover: bool,
         /// Also read the DIDs the profile says need the extended diagnostic session: each module
@@ -2203,31 +2204,25 @@ fn run_scan<T: Transport>(
         None
     };
     // Every argument is checked before the VIN check sends the first request.
-    let (discovery, listed) = match discovery_setups(cli, passes, patient_ids) {
+    let setups = match discovery_setups(cli, passes, patient_ids) {
         Ok(setups) => setups,
         Err(code) => return code,
     };
     if let Err(code) = vin_cmd::check_profile(cli, transport, timing) {
         return code;
     }
-    if let Some(setup) = discovery {
-        match discover_modules(cli, transport, timing, passes.wide, setup) {
-            Ok((found, discovery_policy)) => {
-                modules.extend(found);
-                policy = discovery_policy;
-            }
-            Err(code) => return code,
-        }
-    }
-    for setup in listed {
-        match discover_listed(cli, transport, timing, &modules, setup) {
-            Ok((found, discovery_policy)) => {
-                modules.extend(found);
-                policy = discovery_policy;
-            }
-            Err(code) => return code,
-        }
-    }
+    let discovery_answered = match run_discovery(
+        cli,
+        transport,
+        timing,
+        passes.wide,
+        setups,
+        &mut modules,
+        &mut policy,
+    ) {
+        Ok(answered) => answered,
+        Err(code) => return code,
+    };
     let options = scan_options(reads);
     // A TP2.0 pass goes after the scan, whose ISO-TP requests show whether the adapter echoes
     // each character as it reads it, which the ELM driver's raw mode needs.
@@ -2251,6 +2246,7 @@ fn run_scan<T: Transport>(
             return ExitCode::FAILURE;
         }
     };
+    answered |= discovery_answered;
     // A module that's silent on ISO-TP may still answer on TP2.0.
     let mut tp20_tries = Vec::new();
     if let Some(modules) = tp20_modules {
@@ -2289,6 +2285,33 @@ fn run_scan<T: Transport>(
         eprintln!("nothing answered: check the ignition and the adapter's connection");
         ExitCode::FAILURE
     }
+}
+
+// Runs the discovery passes set up, adding the modules they find to `modules` and narrowing
+// `policy` to them. Says whether anything answered, a listed module included.
+fn run_discovery<T: Transport>(
+    cli: &Cli,
+    transport: &mut T,
+    timing: Timing,
+    wide: bool,
+    (discovery, listed): (Option<DiscoverySetup>, Vec<ListedSetup>),
+    modules: &mut Vec<ScanModule>,
+    policy: &mut Policy,
+) -> Result<bool, ExitCode> {
+    let mut answered = false;
+    if let Some(setup) = discovery {
+        let discovered = discover_modules(cli, transport, timing, wide, setup)?;
+        answered |= discovered.answered;
+        modules.extend(discovered.unlisted);
+        *policy = discovered.policy;
+    }
+    for setup in listed {
+        let discovered = discover_listed(cli, transport, timing, modules, setup)?;
+        answered |= discovered.answered;
+        modules.extend(discovered.unlisted);
+        *policy = discovered.policy;
+    }
+    Ok(answered)
 }
 
 fn scan_options(reads: ScanReads) -> ScanOptions {
@@ -2978,13 +3001,33 @@ fn discovery_setup(
     })
 }
 
+// What a discovery step hands the scan.
+struct Discovered {
+    // The modules found that the profile doesn't list.
+    unlisted: Vec<ScanModule>,
+    // The policy narrowed to the modules known so far.
+    policy: Policy,
+    // Whether anything answered, a listed module included, which the scan may not read.
+    answered: bool,
+}
+
+impl Discovered {
+    fn new(profile: &Profile, found: &[discover::Found], policy: Policy) -> Self {
+        Self {
+            unlisted: unlisted(profile, found),
+            policy,
+            answered: !found.is_empty(),
+        }
+    }
+}
+
 fn discover_modules<T: Transport>(
     cli: &Cli,
     transport: &mut T,
     timing: Timing,
     wide: bool,
     setup: DiscoverySetup,
-) -> Result<(Vec<ScanModule>, Policy), ExitCode> {
+) -> Result<Discovered, ExitCode> {
     let DiscoverySetup {
         name,
         profile,
@@ -3051,7 +3094,7 @@ fn discover_modules<T: Transport>(
     };
     let mut known: Vec<ModuleIds> = found.iter().map(module_ids).collect();
     if !wide {
-        return Ok((unlisted(&profile, &found), narrow(&known)?));
+        return Ok(Discovered::new(&profile, &found, narrow(&known)?));
     }
     // The wide range's request IDs are the first pass's reply IDs: skip those a module found
     // there answers on.
@@ -3068,7 +3111,7 @@ fn discover_modules<T: Transport>(
     )?;
     known.extend(more.iter().map(module_ids));
     found.extend(more);
-    Ok((unlisted(&profile, &found), narrow(&known)?))
+    Ok(Discovered::new(&profile, &found, narrow(&known)?))
 }
 
 // What a pass over a listed set of candidates needs, checked before anything is sent.
@@ -3161,15 +3204,14 @@ fn discovery_extended_setup(cli: &Cli, patient_ids: &[PatientId]) -> Result<List
 }
 
 // Asks a listed set of candidates, then patiently those of its patient ones that stayed silent.
-// Returns the modules found that the profile doesn't list, and the policy narrowed to the
-// profile's modules, those already known and those found.
+// Its policy is narrowed to the profile's modules, those already known and those found.
 fn discover_listed<T: Transport>(
     cli: &Cli,
     transport: &mut T,
     timing: Timing,
     known: &[ScanModule],
     setup: ListedSetup,
-) -> Result<(Vec<ScanModule>, Policy), ExitCode> {
+) -> Result<Discovered, ExitCode> {
     let ListedSetup {
         name,
         profile,
@@ -3222,7 +3264,7 @@ fn discover_listed<T: Transport>(
             eprintln!("profile {name}: {e}");
             ExitCode::FAILURE
         })?;
-    Ok((unlisted(&profile, &found), policy))
+    Ok(Discovered::new(&profile, &found, policy))
 }
 
 // The candidate for each of `ids`, in order: each must be one of `pass`'s, and listed once.

@@ -5736,6 +5736,66 @@ last_address = 0x41
         assert!(stderr.contains("nothing answered"), "{stderr}");
     }
 
+    // Scan doesn't read a `kwp2000` module, so discovery's answer is the only one heard from it.
+    #[test]
+    fn a_listed_module_only_discover_extended_hears_is_an_answer() {
+        let profile = format!(
+            "{LOOK}\n[[module]]\nname = \"body\"\nrequest_id = 0x750\nresponse_id = 0x758\n\
+             extended_address = 0x2A\nprotocol = \"kwp2000\"\n"
+        );
+        // Deaf to the first ask, only the patient recheck hears it.
+        for (deaf, words) in [
+            (0, &["scan", "--discover-extended"][..]),
+            (0, &["--json", "scan", "--discover-extended"]),
+            (
+                1,
+                &["scan", "--discover-extended", "--patient-ids", "750/2A"],
+            ),
+        ] {
+            let mut asked = 0;
+            let adapter = wifi_adapter_answering(move |header, frame| match (header, frame) {
+                (0x750, [0x2A, request @ ..]) => {
+                    asked += 1;
+                    if asked > deaf {
+                        vec![(0x758, module_answer(0x2A, request))]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                _ => Vec::new(),
+            });
+            let (out, stdout, stderr, audit) = run_against(adapter, "ext-kwp", &profile, words);
+            assert!(out.status.success(), "{words:?}: {stdout}{stderr}");
+            has(
+                &format!("{stdout}{stderr}"),
+                &["758/2A found at 750/2A (profile: body)"],
+            );
+            assert!(!stderr.contains("nothing answered"), "{words:?}: {stderr}");
+            assert!(
+                !audit.contains(r#""id":"750","address":"2A","payload":"19 02"#),
+                "{words:?}: {audit}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_listed_module_only_discover_hears_is_an_answer() {
+        let profile = format!(
+            "{LOOK}{PASSES}\n[[module]]\nname = \"body\"\nrequest_id = 0x712\n\
+             response_id = 0x77C\nprotocol = \"kwp2000\"\n"
+        );
+        let adapter = wifi_adapter_answering(|header, frame| match (header, frame) {
+            (0x712, [0x22, 0xF1, 0x87]) => vec![(0x77C, b"\x62\xF1\x87PART".to_vec())],
+            _ => Vec::new(),
+        });
+        let (out, stdout, stderr, audit) =
+            run_against(adapter, "plain-kwp", &profile, &["scan", "--discover"]);
+        assert!(out.status.success(), "{stdout}{stderr}");
+        has(&stdout, &["77C found at 712 (profile: body), F187 PART"]);
+        assert!(!stderr.contains("nothing answered"), "{stderr}");
+        assert!(!audit.contains(r#""id":"712","payload":"19 02"#), "{audit}");
+    }
+
     #[test]
     fn a_discovery_runs_log_drafts_the_modules_it_found() {
         let (_, _, stderr, audit) =

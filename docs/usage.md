@@ -221,8 +221,8 @@ documents give it an [`address`](json.md#field-forms) field.
 Through an ELM327, a request to such a module is at most 6 bytes ([why](elm327.md#sub-addressed-modules); no real
 adapter or car has confirmed it). `scan` and `live` split their own DID reads into two DIDs a request. `read-dids` sends
 the one request you ask for, so it takes 2 DIDs there: a longer read is refused before its request is written, with
-status 1. With `--profile`, the [VIN check](#checking-the-car-against---profile) has been sent by then. The other
-backends send it in segments.
+status 1. With a `--profile` that has a `[vin]` table, the [VIN check](#checking-the-car-against---profile) has been
+sent by then. The other backends send it in segments.
 
 `scan` reads the modules the profile lists; [`scan --discover-extended`](#--discover-extended) looks for the rest.
 
@@ -365,7 +365,9 @@ obdcracker --profile a7 scan --discover  # also look for modules the profile doe
 
 First looks for modules the profile doesn't list. It reads the part number (`22 F1 87`) from each request ID in the
 profile's discovery range, one at a time and through the policy narrowed to those IDs, then scans whatever answered
-along with the profile's modules. An ID in the range that another one is answered on isn't asked
+along with the profile's modules. A module the profile lists with a protocol other than `uds` (such as `kwp2000`) is
+only reported, since `scan` can't read it. Whatever a discovery pass finds counts as an answer, so scan doesn't end
+with `nothing answered`. An ID in the range that another one is answered on isn't asked
 ([details](profiles.md#discovery-ranges)). On the A7 the range is 0x700 to 0x769, replies at +0x6A. A module whose
 request ID is past 0x769 isn't found by that pass.
 
@@ -410,9 +412,9 @@ obdcracker --profile a7 scan --discover-29bit  # look on 29-bit IDs too
 ```
 
 Looks on 29-bit CAN IDs, as `--discover` does on 11-bit ones: the part number (`22 F1 87`) from each request ID in the
-profile's 29-bit discovery range, then a scan of whatever answered. On the A7 that's VAG's 0x17FC0000 to 0x17FC00FF,
-replies on 0x17FE00xx (256 reads, about 4 minutes on an ELM adapter). The adapter switches to 29-bit CAN for them and
-back. It can run with `--discover` or alone. Whether the A7 has any module on these IDs is unknown (#89).
+profile's 29-bit discovery range, then a scan of whatever answered, as with [`--discover`](#--discover). On the A7
+that's VAG's 0x17FC0000 to 0x17FC00FF, replies on 0x17FE00xx (256 reads, about 4 minutes on an ELM adapter). The
+adapter switches to 29-bit CAN for them and back. It can run with `--discover` or alone. Whether the A7 has any module on these IDs is unknown (#89).
 
 ### `--discover-extended`
 
@@ -426,8 +428,8 @@ Looks for the modules behind a CAN ID that several share, told apart by their
 Each address gets one part-number read (`22 F1 87`) through a policy narrowed to the profile's modules and those
 addresses, and only a reply from that address counts. The addresses the policy always refuses are never asked
 ([why](safety.md#addressing)). Whatever answers, a refusal included, is printed as `758/2A found at 750/2A` and then
-scanned; one the profile doesn't list is named `module-750/2A`. `profile draft` turns the run's audit log into modules
-with an `extended_address`: `uds`, or `kwp2000` for one that only ever answered "service not supported"
+scanned, as with [`--discover`](#--discover); one the profile doesn't list is named `module-750/2A`. `profile draft`
+turns the run's audit log into modules with an `extended_address`: `uds`, or `kwp2000` for one that only ever answered "service not supported"
 ([rules](profiles.md#drafting-a-profile)).
 
 Through an ELM327 a silent address takes about 1.2 s, so a range of 0x08 to 0xFF (232 addresses) takes about 5
