@@ -47,6 +47,17 @@ pub struct FakeElm {
     /// multi-frame reply that passed the receive filter.
     pub flow_control_for: Vec<u32>,
     pub flow_control_ids: Vec<u32>,
+    /// The data of each flow control sent for a multi-frame reply: `AT FC SD` as given (mode
+    /// 1), else empty.
+    pub flow_control_data: Vec<Vec<u8>>,
+    /// An STN whose firmware lacks `STCAF`: it answers `?`.
+    pub stcaf_unsupported: bool,
+    /// The extended address a module behind a sub-address starts its replies with, or `None`
+    /// for the sub-address it was asked on, as Toyota's do.
+    pub sub_reply_address: Option<u8>,
+    /// Lines printed among the next answer's frames, each after that many of its lines,
+    /// whatever the receive filter and the extended address say.
+    pub stray_lines: Vec<(usize, String)>,
     /// Commands this adapter doesn't support (it answers `?`), as a clone might.
     pub unsupported: Vec<String>,
     pub sti: Option<String>,
@@ -187,6 +198,9 @@ pub const OUTPUT_BUFFER: usize = 512;
 // How many times a module sent a frame nobody acknowledged before the adapter gave up (car
 // session 9: `300 10 00 03 7F 1A 11`, 31 times).
 pub const UNACKED_REPEATS: usize = 31;
+// A frame line of an answer: when it arrives (µs), its source, the frame and the line printed.
+type Arriving = (u64, u32, Vec<u8>, String);
+
 // How long a CAN frame takes on the bus at 500 kbit/s, about 130 bits with stuffing, in µs.
 const FRAME_TIME_US: u64 = 260;
 
@@ -245,11 +259,33 @@ pub struct Settings {
     /// the ID of the frames it answers. Empty, an 11-bit frame gets its flow control on its ID
     /// - 8; with any pair, only a frame that matches one does (FRPM rev. F, section 12).
     pub fc_pairs: Vec<(u32, u32)>,
+    /// `AT CEA hh`: the byte put first in every frame sent; only frames that start with
+    /// `tester` are then received (datasheet pp. 12, 47).
+    pub cea: Option<u8>,
+    /// The tester address (`AT TA`, PP 06).
+    pub tester: u8,
+    /// `STCAF 2,hh`: the byte put first in every frame sent and required first in every frame
+    /// received (STN FRPM, section 13.4).
+    pub stcaf: Option<u8>,
 }
 
 impl Settings {
     pub fn bits29(&self) -> bool {
         self.protocol.as_deref() == Some("7")
+    }
+
+    /// The extended address put first in every frame sent, if extended addressing is on.
+    pub fn extended(&self) -> Option<u8> {
+        self.stcaf.or(self.cea)
+    }
+
+    // Whether the adapter passes a received frame on, as far as its first byte goes.
+    fn takes(&self, frame: &[u8]) -> bool {
+        match (self.stcaf, self.cea) {
+            (Some(address), _) => frame.first() == Some(&address),
+            (None, Some(_)) => frame.first() == Some(&self.tester),
+            (None, None) => true,
+        }
     }
 
     pub fn request_id(&self) -> u32 {
@@ -300,6 +336,9 @@ impl Default for Settings {
             batching: false,
             fc_filters: vec![(0x7E8, 0x7F8, false), (0x18DA_F100, 0x1FFF_FF00, true)],
             fc_pairs: Vec::new(),
+            cea: None,
+            tester: 0xF1,
+            stcaf: None,
         }
     }
 }
@@ -318,6 +357,10 @@ impl FakeElm {
             sent: Vec::new(),
             flow_control_for: Vec::new(),
             flow_control_ids: Vec::new(),
+            flow_control_data: Vec::new(),
+            stcaf_unsupported: false,
+            sub_reply_address: None,
+            stray_lines: Vec::new(),
             unsupported: Vec::new(),
             sti: None,
             interrupted: 0,
@@ -578,6 +621,9 @@ impl FakeElm {
                 "?"
             });
             self.prompt();
+        } else if let Some(format) = line.strip_prefix("STCAF") {
+            let ok = self.sti.is_some() && !self.stcaf_unsupported && self.set_stcaf(format);
+            self.print_and_prompt(if ok { "OK" } else { "?" });
         } else if line.starts_with("STFFC") || line.starts_with("STCFCP") {
             self.flow_control_setup(&line);
         } else if let Some(params) = line.strip_prefix("STPX") {
@@ -587,11 +633,29 @@ impl FakeElm {
         }
     }
 
+    // `STCAF 0` (normal) or `STCAF 2,hh` (mixed), the forms the driver writes (STN FRPM,
+    // section 8.8).
+    fn set_stcaf(&mut self, format: &str) -> bool {
+        if format == "0" {
+            self.settings.stcaf = None;
+            return true;
+        }
+        let address = format.strip_prefix("2,").and_then(parse_byte);
+        if address.is_some() {
+            self.settings.stcaf = address;
+        }
+        address.is_some()
+    }
+
     fn at(&mut self, cmd: &str) {
         let ok = match cmd {
             "Z" => {
                 self.settings = Settings::default();
-                // PP 09 sets the default echo (datasheet p. 59).
+                // PP 06 sets the default tester address, and PP 09 the default echo (datasheet
+                // pp. 58-59).
+                if let Some(&(_, value)) = self.pp.iter().find(|(pp, _)| *pp == 0x06) {
+                    self.settings.tester = value;
+                }
                 if let Some(&(_, value)) = self.pp.iter().find(|(pp, _)| *pp == 0x09) {
                     self.settings.echo = value == 0x00;
                 }
@@ -721,6 +785,21 @@ impl FakeElm {
                 self.settings.cra = None;
             }
             valid || pattern.is_empty()
+        } else if cmd == "CEA" {
+            self.settings.cea = None;
+            true
+        } else if let Some(address) = cmd.strip_prefix("CEA") {
+            let address = parse_byte(address);
+            if address.is_some() {
+                self.settings.cea = address;
+            }
+            address.is_some()
+        } else if let Some(address) = cmd.strip_prefix("TA") {
+            let address = parse_byte(address);
+            if let Some(address) = address {
+                self.settings.tester = address;
+            }
+            address.is_some()
         } else if let Some(data) = cmd.strip_prefix("FCSD") {
             self.settings.fc_data = Some(data.to_owned());
             true
@@ -770,11 +849,14 @@ impl FakeElm {
     }
 
     fn request(&mut self, hex_text: &str) {
+        // The extended address takes a byte of every frame.
+        let address = self.settings.extended();
+        let taken = usize::from(address.is_some());
         let mut bytes = match parse_hex(hex_text) {
             // With CAN auto formatting on, a request is one single frame: 1 to 7 bytes. Off, it's
             // the frame's data as it is: 1 to 8.
-            Some(bytes) if (1..=7).contains(&bytes.len()) => bytes,
-            Some(bytes) if !self.settings.caf && bytes.len() == 8 => bytes,
+            Some(bytes) if (1..=7 - taken).contains(&bytes.len()) => bytes,
+            Some(bytes) if !self.settings.caf && bytes.len() == 8 - taken => bytes,
             Some(bytes) if self.takes_eight_bytes_in_caf1 && bytes.len() == 8 => bytes,
             _ => {
                 self.print("?");
@@ -782,6 +864,7 @@ impl FakeElm {
                 return;
             }
         };
+        bytes.splice(0..0, address);
         if !self.settings.caf && !self.settings.variable_dlc {
             bytes.resize(8, self.filler());
         }
@@ -893,6 +976,10 @@ impl FakeElm {
             .strip_prefix("D:")
             .and_then(parse_hex)
             .filter(|bytes| (1..=2048).contains(&bytes.len()));
+        let data = data.map(|mut bytes| {
+            bytes.splice(0..0, self.settings.extended());
+            bytes
+        });
         match data {
             Some(bytes) if self.sti.is_some() && self.no_flow_control && bytes.len() > 7 => {
                 // The first frame went out; nothing more does.
@@ -972,9 +1059,11 @@ impl FakeElm {
         // A listen that hears nothing ends with `NO DATA` at its timeout, which this fake never
         // reaches while listening.
         let one_frame = !logical && self.listen_raw && self.listen_one_frame && !self.settings.caf;
-        if replies.is_empty() && !one_frame && extra.is_empty() {
-            self.print("NO DATA");
-        }
+        // The module asked behind a sub-address, which its flow control must name.
+        let asked = self.settings.extended().and(bytes.first().copied());
+        let addressing = asked
+            .map(|asked| self.sub_reply_address.unwrap_or(asked))
+            .map_or(Addressing::Normal, Addressing::Extended);
         let gap_us = self.st_min_us().max(FRAME_TIME_US);
         // Each frame line and when it arrives, in µs. Modules answer at once, so with the buffer
         // modelled their frames interleave, each module's spaced by the gap its flow control
@@ -983,7 +1072,7 @@ impl FakeElm {
         for (index, (source, payload)) in replies.into_iter().enumerate() {
             // Off, each reply is one frame's data as it is.
             let mut frames = if self.settings.caf || logical {
-                frames(&payload)
+                frames_for(addressing, &payload)
             } else {
                 vec![payload.iter().copied().take(8).collect()]
             };
@@ -996,21 +1085,10 @@ impl FakeElm {
                 let to = self.flow_control_to(source);
                 self.flow_control_ids.push(to);
             }
-            if frames.len() > 1 {
-                self.flow_control_for.push(source);
-                let to = self.flow_control_to(source);
-                self.flow_control_ids.push(to);
-                // The module goes on only if the flow control came to its own request ID: the
-                // header, or for a broadcast the OBD-II one (ISO 15765-4: reply ID - 8).
-                let request_id = if header == 0x7DF && !self.settings.bits29() {
-                    source - 8
-                } else {
-                    header
-                };
-                if to != request_id {
-                    frames.truncate(1);
-                }
+            if frames.len() > 1 && !self.flow_control(header, source, asked) {
+                frames.truncate(1);
             }
+            frames.retain(|frame| self.settings.takes(frame));
             for (k, frame) in frames.into_iter().enumerate() {
                 let line = self.frame_line(source, &frame);
                 let (index, k) = (index as u64, k as u64);
@@ -1023,11 +1101,66 @@ impl FakeElm {
             }
         }
         lines.sort_by_key(|(at, ..)| *at);
+        if lines.is_empty() && self.stray_lines.is_empty() && !one_frame && extra.is_empty() {
+            self.print("NO DATA");
+        }
+        let printed = self.print_frames(lines, one_frame);
+        for line in extra {
+            self.print(&line);
+        }
+        self.schedule_late_frames(header, &bytes);
+        if one_frame && printed > 0 {
+            // The listen ended with its first frame.
+            self.end_listen(Instant::now());
+        } else if !logical && self.listen_raw && !self.settings.caf {
+            self.listening = true;
+        } else if !self.hang_after_request {
+            self.listen_or_prompt(printed > 0);
+        }
+    }
+
+    // Sends the flow control for a multi-frame reply from `source`, and says whether its module
+    // goes on: only if it came to the module's request ID (the header, or for a broadcast the
+    // OBD-II one, ISO 15765-4: reply ID - 8), with data it reads as flow control. Behind a
+    // sub-address (`asked`) that data names the module first; the adapter's own (mode 0) names
+    // none.
+    fn flow_control(&mut self, header: u32, source: u32, asked: Option<u8>) -> bool {
+        self.flow_control_for.push(source);
+        let to = self.flow_control_to(source);
+        self.flow_control_ids.push(to);
+        let data = self.flow_control_sent();
+        self.flow_control_data.push(data.clone());
+        let request_id = if header == 0x7DF && !self.settings.bits29() {
+            source - 8
+        } else {
+            header
+        };
+        let understood = match asked {
+            Some(asked) => {
+                matches!(data[..], [first, pci, ..] if first == asked && pci >> 4 == 3)
+            }
+            None => data.first().is_none_or(|pci| pci >> 4 == 3),
+        };
+        to == request_id && understood
+    }
+
+    // Prints each frame line as it arrives, the stray lines among them, until the adapter's
+    // buffer overflows or, with `one_frame`, its listen ends with the first. Returns how many
+    // frames it printed.
+    fn print_frames(&mut self, lines: Vec<Arriving>, one_frame: bool) -> usize {
+        let mut strays = std::mem::take(&mut self.stray_lines);
         // Bytes still in the buffer, in millionths of a byte, as the frames arrive.
         let mut queued: u64 = 0;
         let mut last = 0;
         let mut printed = 0;
         for (at, source, frame, line) in lines {
+            strays.retain(|(after, stray)| {
+                let due = *after <= printed;
+                if due {
+                    self.print(stray);
+                }
+                !due
+            });
             if one_frame && printed > 0 {
                 self.lost_frames.push((source, frame));
                 continue;
@@ -1044,18 +1177,10 @@ impl FakeElm {
             self.print(&line);
             printed += 1;
         }
-        for line in extra {
-            self.print(&line);
+        for (_, stray) in strays {
+            self.print(&stray);
         }
-        self.schedule_late_frames(header, &bytes);
-        if one_frame && printed > 0 {
-            // The listen ended with its first frame.
-            self.end_listen(Instant::now());
-        } else if !logical && self.listen_raw && !self.settings.caf {
-            self.listening = true;
-        } else if !self.hang_after_request {
-            self.listen_or_prompt(printed > 0);
-        }
+        printed
     }
 
     // The adapter has printed what the modules answered: it prints its prompt, or with
@@ -1201,7 +1326,7 @@ impl FakeElm {
             self.expire_listen(at);
             let monitoring = self.monitoring && at >= self.monitor_from;
             let monitored = monitoring && self.monitor_all;
-            if !monitored && !self.settings.shows(id) {
+            if !self.settings.takes(&data) || (!monitored && !self.settings.shows(id)) {
                 continue;
             }
             if self.listening || monitoring {
@@ -1268,19 +1393,24 @@ impl FakeElm {
         }
     }
 
+    // The data of the flow control the adapter sends: `AT FC SD` as given, unless it sends its
+    // own (mode 0).
+    fn flow_control_sent(&self) -> Vec<u8> {
+        match (self.settings.fc_mode, self.settings.fc_data.as_deref()) {
+            (0, _) | (_, None) => Vec::new(),
+            (_, Some(data)) => parse_hex(data).unwrap_or_default(),
+        }
+    }
+
     // The gap between consecutive frames that the adapter's flow control asks for: none with its
     // own ISO 15765-4 handling (mode 0), else the STmin in `AT FC SD` (ISO 15765-2).
     fn st_min_us(&self) -> u64 {
         if self.settings.fc_mode == 0 {
             return 0;
         }
-        let st_min = self
-            .settings
-            .fc_data
-            .as_deref()
-            .and_then(parse_hex)
-            .and_then(|data| data.get(2).copied())
-            .unwrap_or(0);
+        // STmin follows the PCI byte and the block size, and an extended address is before them.
+        let index = 2 + usize::from(self.settings.extended().is_some());
+        let st_min = self.flow_control_sent().get(index).copied().unwrap_or(0);
         match st_min {
             0..=0x7F => u64::from(st_min) * 1000,
             0xF1..=0xF9 => u64::from(st_min - 0xF0) * 100,
@@ -1537,6 +1667,14 @@ fn parse_id(text: &str) -> Option<u32> {
         .flatten()
 }
 
+// Exactly two hex digits.
+fn parse_byte(text: &str) -> Option<u8> {
+    match parse_hex(text)?[..] {
+        [byte] => Some(byte),
+        _ => None,
+    }
+}
+
 fn parse_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -1550,7 +1688,12 @@ fn parse_hex(text: &str) -> Option<Vec<u8>> {
 // The CAN frames a module sends for one reply, as the adapter shows them with headers on: each
 // padded to 8 bytes with 0x00, as many modules do.
 pub fn frames(payload: &[u8]) -> Vec<Vec<u8>> {
-    let mut segmenter = Segmenter::new(payload, Addressing::Normal).unwrap();
+    frames_for(Addressing::Normal, payload)
+}
+
+/// [`frames`] with the addressing the module answers in: an extended address starts each one.
+pub fn frames_for(addressing: Addressing, payload: &[u8]) -> Vec<Vec<u8>> {
+    let mut segmenter = Segmenter::new(payload, addressing).unwrap();
     let mut frames = Vec::new();
     loop {
         match segmenter.step() {
@@ -1570,6 +1713,15 @@ pub fn frames(payload: &[u8]) -> Vec<Vec<u8>> {
             Step::Aborted => unreachable!(),
         }
     }
+}
+
+/// What the adapter printed, as its non-empty lines without the prompt.
+pub fn printed_lines(output: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(output)
+        .split(['\r', '\n', '>'])
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// A [`Link`] to a [`FakeElm`] that hands out at most `chunk` bytes per read.
