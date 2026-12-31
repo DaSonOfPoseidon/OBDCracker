@@ -338,7 +338,8 @@ enum Command {
     /// Read a KWP2000 module's identification (1A), local identifiers (21) and DTCs (18), one
     /// request each in that order, such as `--module engine --ident 88,9B --local 01,02 --dtcs`.
     /// Reads only. Needs a profile (--profile or --sim) that lists the module as kwp2000. Nothing
-    /// in a reply is decoded. At most 32 requests; two in a row without a reply stop the rest
+    /// in a reply is decoded. At most 32 requests; two in a row without a reply, or a busy module,
+    /// stop the rest
     #[command(group(ArgGroup::new("reads")
         .args(["ident", "local", "dtcs"])
         .required(true)
@@ -1370,7 +1371,6 @@ fn fingerprint_modules(cli: &Cli) -> Result<Vec<UdsModule>, String> {
             absent.push(wanted);
             continue;
         };
-        // The CLI doesn't read other protocols yet.
         if module.protocol != Protocol::Uds {
             return Err(format!(
                 "profile {name}'s {wanted} module isn't plain UDS, which fingerprint needs"
@@ -2183,7 +2183,6 @@ fn scan_modules(cli: &Cli) -> Vec<ScanModule> {
     };
     let mut modules = Vec::with_capacity(profile.modules.len());
     for module in &profile.modules {
-        // The CLI doesn't read other protocols yet.
         if module.protocol != Protocol::Uds {
             eprintln!(
                 "skipping {}: it isn't plain UDS, which scan needs",

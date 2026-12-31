@@ -13,9 +13,10 @@ obdcracker --json fingerprint > fingerprint.json
   battery voltage, the Wi-Fi adapter warning, `using the adapter on <port>`, a sweep's progress, `scan`'s discovery and
   TP2.0 lines and its gateway list) stay on stderr, so it is safe to pipe.
 - **Exit status is the text mode's.** A command that reads something and then fails still prints its document, and
-  exits 1 as before: `fingerprint` and `scan` with nothing answering print an empty result, `sweep` or `read-local`
-  stopped early prints what it found with `stop` set, `read-dids`, `read-local` and `dtc` print the refusals, and `vin`
-  where every reply was refused prints `[]`. Check the status as well as the document.
+  exits 1 as before: `fingerprint` and `scan` with nothing answering print an empty result, `sweep` stopped early prints
+  what it found with `stop` set, `read-dids` and `dtc` print the refusals, `read-local` prints its reads when no request
+  got data or the adapter failed, and `vin` where every reply was refused prints `[]`. Check the status as well as the
+  document. `read-local` exits 0 when silence or a busy module stopped it after it got data, so check its `stop` too.
 - **A fatal error prints no document.** An error before there is a result (a bad argument, an adapter that can't be
   opened or fails, nothing to read, `vin` with no ECU answering) prints its text on stderr, exits non-zero and writes
   nothing to stdout.
@@ -340,9 +341,9 @@ them, empty when every DID was split or left out; the DIDs after that one aren't
 
 `reads` is each request that got a result, in the order sent. `request` is its bytes (`1A xx`, `21 xx` or
 `18 00 FF 00`), and `data` is what [`read-local`](usage.md#read-local) shows in brackets, or the error. `out_of_step` is
-whether the reply may be the late answer to an earlier request. `stop` is `null` when every request was sent, else
-`"Silent"` (two requests in a row got no reply), `"Busy"` (NRC 0x21) or `{"Adapter": <adapter error>}`. `not_read` is
-the requests with no result; after an adapter failure the first of them may have been sent.
+whether the reply may be the late answer to an earlier request. `stop` is `null` when every request got a result, else
+`"Silent"` (two requests in a row got no reply), `"Busy"` (NRC 0x21) or `{"Adapter": <adapter error>}`. `not_read` is the
+requests with no result; after an adapter failure the first of them may have been sent.
 
 ### `diff`
 
