@@ -39,10 +39,11 @@ pub struct DidPoll {
     /// For a module with an extended address, a DID with no length also ends its request, so
     /// every DID is split off.
     ///
-    /// With 4 or more DIDs a plain module's request is over 7 bytes, which an [`crate::elm::Elm`] sends only
-    /// once an earlier request has shown that the adapter echoes each character. A poller that
-    /// also has PIDs sends those first; one with only DIDs must send something else first, or its
-    /// first poll fails with [`PollError::Transport`] and nothing written.
+    /// With 4 or more DIDs a plain module's request is over 7 bytes, which an
+    /// [`crate::elm::Elm`] sends only once an earlier request has shown that the adapter echoes
+    /// each character. A poller that also has PIDs sends those first; one with only DIDs must
+    /// send something else first, or its first poll fails with [`PollError::Transport`] and
+    /// nothing written.
     pub dids: Vec<(u16, Option<usize>)>,
 }
 
@@ -144,7 +145,7 @@ pub struct Sample {
     pub out_of_step: bool,
 }
 
-/// One module's answer to a poll's `22` request.
+/// One module's answer to a poll's `22` requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DidSample {
     /// The module.

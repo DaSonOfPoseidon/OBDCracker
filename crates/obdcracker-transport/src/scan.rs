@@ -66,7 +66,8 @@ pub struct ExtraDid {
     /// How to show its value.
     pub format: DidFormat,
     /// Its value's length in bytes, if the module always sends this many. DIDs with a length
-    /// are read up to three to a request, two for a module with an extended address ([`docs/scanning.md#did-batching`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/scanning.md#did-batching)).
+    /// are read up to three to a request, two for a module with an extended address
+    /// ([`docs/scanning.md#did-batching`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/scanning.md#did-batching)).
     pub length: Option<u16>,
     /// The diagnostic session the module reads it in. One that needs the extended session is
     /// read only when [`ScanOptions::extended`] asks for it.

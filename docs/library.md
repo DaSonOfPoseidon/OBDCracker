@@ -252,7 +252,7 @@ assert_eq!(serde_json::to_string(&scan)?, r#"{"ecus":[],"modules":[]}"#);
 
 `transport::live::Poller` reads a fixed list of mode 01 PIDs, and DIDs from profile modules, again and again. Each
 `poll` returns one `Sample`: when it started and finished, each emissions ECU's decoded value for every PID (in the order
-you gave them), and each module's answer to its `22` request. It never sleeps: you do, and `next_due` says until when.
+you gave them), and each module's answer to its `22` requests. It never sleeps: you do, and `next_due` says until when.
 
 ```rust,no_run
 use std::time::{Duration, Instant};
@@ -297,7 +297,7 @@ fn watch(adapter: &mut impl Transport) -> Result<(), Box<dyn std::error::Error>>
   unaffected. A PID the ECU leaves out of an otherwise good reply is `ReadError::NoReply`, which is how an ECU says it
   doesn't support it. An ECU that sent nothing has no entry.
 - **DIDs.** Each `DidPoll` is one module and its DIDs (at most `read_dids::MAX_DIDS`, none twice), with the data length
-  where the profile gives one. A module's DIDs are one `22` request, split as `read_dids` does, and come back as
+  where the profile gives one. A plain module's DIDs are one `22` request, split as `read_dids` does, and come back as
   `DidsData`: bytes, which you show as text or hex as the profile says. A module is named once per poller, and so is a
   request ID with its extended address. A module with one (`UdsModule::address`) is asked for two DIDs a request (6
   bytes, the most an ELM327 sends it), and a DID with no length ends its request. A request refused with NRC 0x31
