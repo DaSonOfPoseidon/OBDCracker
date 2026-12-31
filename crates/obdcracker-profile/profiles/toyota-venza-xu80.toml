@@ -9,6 +9,9 @@
 #
 # 0x7E0, 0x7E2, 0x7E3, 0x7E5 and 0x7E6 aren't listed: they answer OBD-II, and no UDS read this session sent them got a
 # reply, so an entry would make every scan wait on a module that says nothing. 0x7E1 answered nothing at all.
+#
+# With no entry, this profile's policy gives those five no request of their own, so long OBD-II replies are broadcast
+# even on an adapter that would ask each ECU in turn (docs/profiles.md).
 
 name = "2024 Toyota Venza (XU80)"
 bitrate = 500000

@@ -1737,6 +1737,19 @@ fn a_vin_rule_does_not_touch_the_policy() {
     assert_eq!(verdict(&with, 0x7E0), Some(Some(0x7E8)));
 }
 
+// What the docs warn about: the unlisted OBD-II ECUs can't be asked one at a time, so a long OBD-II read
+// is broadcast even where the adapter paces its replies.
+#[test]
+fn the_venza_profile_gives_its_obd_only_ecus_no_request_of_their_own() {
+    let venza = Profile::builtin("venza").unwrap();
+    let policy = venza.narrow(Policy::read_only()).unwrap();
+    let approve = |target| policy.approve(obdcracker_safety::Protocol::Uds, target, &[0x09, 0x04]);
+    assert!(approve(Target::ObdFunctional).is_ok());
+    for id in [0x7E0, 0x7E2, 0x7E3, 0x7E5, 0x7E6] {
+        assert!(approve(Target::Physical(id)).is_err(), "{id:X}");
+    }
+}
+
 // Requests and their replies.
 type Exchanges = Vec<(Vec<u8>, Vec<u8>)>;
 

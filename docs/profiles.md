@@ -12,6 +12,13 @@ which of them may be copied, see [third-party.md](third-party.md#reference-only)
 | 2014 Toyota Camry (XV50) | CAN 500k; OBD-II on 0x7DF/0x7E0+; enhanced diagnostics are KWP2000-style (e.g. 0x21 read by local ID) on ISO-TP; body modules sit behind 0x750 with an extended-address byte |
 | 2024 Toyota Venza (XU80, hybrid) | CAN 500k; UDS on ISO-TP with 11-bit IDs: one read-only session (#401) found 45 modules, 30 of them behind 0x750 with an extended-address byte. 37 answer UDS; the other 8, all behind 0x750, refused every UDS read as an unsupported service and are listed as `kwp2000`, unconfirmed. 0x7E0, 0x7E2, 0x7E3, 0x7E5 and 0x7E6 answer OBD-II but gave no reply to UDS reads, so they aren't listed. The module names are [opendbc's](third-party.md), unconfirmed on this car |
 
+**The Venza's OBD-II ECUs on a paced adapter.** A plain ELM327, or an STN below 115200 baud, can overflow when several
+ECUs answer one broadcast at length, so the tool asks each in turn by its own request ID
+([scanning](scanning.md#module-discovery)). With `--profile venza` it can't: the profile doesn't list 0x7E0, 0x7E2,
+0x7E3, 0x7E5 or 0x7E6, so its policy refuses requests to them, and long OBD-II reads are broadcast to all five
+(an overflow shows as `BUFFER FULL`). On such an adapter, read OBD-II (`vin`, `fingerprint`, `scan`, `live --pid`)
+without `--profile`; a run with it, which the module reads need, can overflow.
+
 ## File format
 
 A profile is TOML. Unknown fields are errors. `Profile::from_toml`, `Profile::from_file` and `Profile::validate` check
