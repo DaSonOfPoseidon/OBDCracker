@@ -163,6 +163,8 @@ struct Seen {
     grouped_dids: BTreeSet<u16>,
     // Text DIDs of ISO 14229-1 answered with something else.
     malformed_dids: BTreeSet<u16>,
+    // DIDs answered with no data.
+    empty_dids: BTreeSet<u16>,
 }
 
 impl Seen {
@@ -346,6 +348,9 @@ impl<'a> Log<'a> {
                 seen.sample(did, data, self.extended.contains_key(&(request, address)));
             } else if did == uds::did::VIN {
                 self.ignored.insert(BAD_VIN);
+            } else {
+                // The reply echoes the DID, so only the data can be missing.
+                seen.empty_dids.insert(did);
             }
         } else if let [0x22, asked @ ..] = open.payload {
             let dids = asked.as_chunks::<2>().0;
@@ -543,7 +548,7 @@ fn modules(
 }
 
 // The DIDs the draft doesn't list: read only in the extended session, asked for only in reads of
-// several (whose replies may have left some out), or answered with a malformed value.
+// several (whose replies may have left some out), or answered with a malformed value or no data.
 fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
     let mut note = |dids: Vec<u16>, why: &str| {
         if !dids.is_empty() {
@@ -572,6 +577,7 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
                 unlisted(did)
                     && !seen.extended_dids.contains(did)
                     && !seen.malformed_dids.contains(did)
+                    && !seen.empty_dids.contains(did)
             })
             .collect(),
         "asked for only with other DIDs, which gives no lengths",
@@ -583,6 +589,18 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
             .filter(|did| unlisted(did) && !seen.extended_dids.contains(did))
             .collect(),
         "answered with something other than the text ISO 14229-1 says it holds",
+    );
+    note(
+        seen.empty_dids
+            .iter()
+            .copied()
+            .filter(|did| {
+                unlisted(did)
+                    && !seen.extended_dids.contains(did)
+                    && !seen.malformed_dids.contains(did)
+            })
+            .collect(),
+        "answered with no data",
     );
 }
 

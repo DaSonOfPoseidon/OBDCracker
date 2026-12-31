@@ -193,6 +193,10 @@ fn a_file_with_a_command_it_cant_read_is_refused() {
         r#""hdr":"710","dbg":"yes","cmd":{"22":"0001"}"#,
         r#""hdr":"710","fcm1":1,"cmd":{"22":"0001"}"#,
         r#""hdr":"710","proto":"j1850","cmd":{"22":"0001"}"#,
+        r#""hdr":"710","proto":{"15765-4-11bit":null},"cmd":{"22":"0001"}"#,
+        r#""hdr":"710","proto":{"14230":null},"cmd":{"22":"0001"}"#,
+        r#""hdr":"710","proto":null,"cmd":{"22":"0001"}"#,
+        r#""hdr":"710","proto":14230,"cmd":{"22":"0001"}"#,
         r#""hdr":"710","baud":"fast","cmd":{"22":"0001"}"#,
         r#""hdr":"710","init":{"lo":25},"cmd":{"22":"0001"}"#,
         r#""hdr":"710","unit":"x","cmd":{"22":"0001"}"#,
@@ -279,6 +283,10 @@ fn a_refusal_prints_nothing_from_the_file_that_could_reach_a_terminal() {
         message.chars().all(|c| !c.is_control() && c.is_ascii()),
         "{message:?}"
     );
+    let fields = r#""hdr":"710","proto":"file-text","cmd":{"22":"0001"}"#;
+    let message = refused(&file(&[command(fields)]));
+    assert!(!message.contains("file-text"), "{message:?}");
+    assert!(message.contains("15765-4-11bit"), "{message:?}");
 }
 
 #[test]

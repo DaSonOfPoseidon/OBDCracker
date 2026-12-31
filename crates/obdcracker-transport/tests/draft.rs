@@ -501,6 +501,7 @@ fn a_malformed_vin_gives_no_length() {
     let empty = drafted(&[tx("7E0", "22 F1 90"), rx("7E8", "62 F1 90")]);
     assert_eq!(listed(&empty), [] as [u16; 0]);
     assert!(notes(&empty).contains("no valid VIN"), "{}", notes(&empty));
+    assert!(!notes(&empty).contains("no data"), "{}", notes(&empty));
 
     // Nor does it spoil the length good reads gave. A filler VIN has the real one.
     for data in [VIN.as_bytes(), &[b'-'; 17]] {
@@ -534,6 +535,75 @@ fn a_standard_text_did_that_isnt_text_gives_no_length() {
     // Padding alone is a value that isn't set, of the real length.
     let unset = drafted(&read("710", "77A", 0xF187, &[0; 11]));
     assert_eq!(did(only_module(&unset), 0xF187).length, Some(11));
+}
+
+// A read of one DID, answered with no data.
+fn empty_read(did: u16) -> [String; 2] {
+    let did = hex(&did.to_be_bytes());
+    [
+        tx("710", &format!("22 {did}")),
+        rx("77A", &format!("62 {did}")),
+    ]
+}
+
+#[test]
+fn a_did_answered_with_no_data_is_noted() {
+    // One ISO 14229-1 makes text, and one of the manufacturer's.
+    for id in [0xF187, 0x0600] {
+        let empty = empty_read(id);
+        let mut lines = read("710", "77A", 0x0601, &[1]).to_vec();
+        lines.extend(empty.clone());
+        let draft = drafted(&lines);
+        assert_eq!(listed(&draft), [0x0601]);
+        assert_eq!(
+            draft.notes,
+            [format!(
+                "module 710: left out DID {id:04X}, answered with no data"
+            )]
+        );
+
+        // A good read lists it, with its own length, whichever comes first.
+        let good = read("710", "77A", id, b"4G0  ");
+        for lines in [[good.clone(), empty.clone()], [empty.clone(), good.clone()]] {
+            let draft = drafted(&lines.concat());
+            assert_eq!(did(only_module(&draft), id).length, Some(5));
+            assert_eq!(draft.notes, [] as [&str; 0]);
+        }
+    }
+}
+
+#[test]
+fn a_did_answered_with_no_data_gets_one_note() {
+    let only_note = |lines: &[[String; 2]], why: &str| {
+        let draft = drafted(&lines.concat());
+        assert_eq!(listed(&draft), [] as [u16; 0]);
+        assert_eq!(
+            draft.notes,
+            [format!("module 710: left out DID F187, {why}")]
+        );
+    };
+    let empty = empty_read(0xF187);
+
+    let malformed = read("710", "77A", 0xF187, &[0x01, 0xFF]);
+    only_note(
+        &[empty.clone(), malformed],
+        "answered with something other than the text ISO 14229-1 says it holds",
+    );
+
+    let enter = [tx("710", "10 03"), rx("77A", "50 03 00 32 01 F4")];
+    let good = read("710", "77A", 0xF187, b"4G0");
+    only_note(&[empty, enter, good], "read only in the extended session");
+
+    // Asked for with other DIDs too, which alone would be noted.
+    let grouped = [
+        tx("710", "22 F1 87 06 00"),
+        rx("77A", "62 F1 87 41 06 00 41"),
+    ];
+    let draft = drafted(&[grouped, empty_read(0xF187), empty_read(0x0600)].concat());
+    assert_eq!(
+        draft.notes,
+        ["module 710: left out DIDs 0600, F187, answered with no data"]
+    );
 }
 
 #[test]

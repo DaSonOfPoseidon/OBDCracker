@@ -557,7 +557,7 @@ pub enum ProfileError {
     Discovery(NarrowingError),
     /// The wide discovery range is empty, or isn't within the discovery range's reply IDs (the
     /// only IDs the first pass can show no module answers on), or goes past 0x7FF, or follows a
-    /// discovery range with some of its own reply IDs in it.
+    /// discovery range that skips an ID because an earlier one is answered on it.
     WideDiscoveryRange,
     /// The TP2.0 discovery list has no module.
     EmptyTp20Discovery,
@@ -668,8 +668,9 @@ impl fmt::Display for ProfileError {
                  or a module with one uses it the other way round"
             ),
             Self::WideDiscoveryRange => f.write_str(
-                "discovery: the wide range must lie within the discovery range's reply IDs, none of \
-                 which may be in the discovery range itself",
+                "discovery: the wide range must have IDs after the discovery range, all of them its \
+                 reply IDs and at most 0x7FF, and that range mustn't skip an ID because an earlier \
+                 one is answered on it",
             ),
             Self::EmptyTp20Discovery => f.write_str("TP2.0 discovery: no module is listed"),
             Self::Tp20Number(number) => write!(
@@ -1253,8 +1254,8 @@ impl Profile {
                     .last_request_id
                     .saturating_add(discovery.reply_offset);
             let wide = discovery.last_request_id.saturating_add(1)..=wide_last;
-            // With replies inside the range, the IDs between its first and last reply ID aren't
-            // all ones it listened on.
+            // A range that skipped an ID as answered on didn't listen on every ID between its
+            // first and last reply ID.
             let range = discovery.first_request_id..=discovery.last_request_id;
             if pairs.len() != range.count()
                 || wide.is_empty()
