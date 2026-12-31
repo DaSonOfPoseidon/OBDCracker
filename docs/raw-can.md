@@ -90,7 +90,7 @@ the vcan test checks the kernel takes them at those lengths.
   waits its whole timeout, so the session never sees the early timeout an ELM327's prompt gives.
 - **A module that pads its frames** (an ACK `B1 AA AA AA AA AA AA AA`, a setup answer of 8 bytes) is not understood: the
   decoders check every length, as they do over the ELM driver, so the session closes the channel (`Framing`,
-  `Undecodable`). The passenger door's setup answer and disconnect (session 6) were exact lengths; whether its other
+  `Undecodable`). The radio's setup answer and disconnect (session 6) were exact lengths; whether its other
   frames are is for the next car session to confirm.
 - **Filters:** the setup answer's ID only, then the channel's receive ID only, then the ISO-TP reply IDs again when an
   ISO-TP request follows, each set when it changes.

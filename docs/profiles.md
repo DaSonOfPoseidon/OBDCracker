@@ -8,7 +8,7 @@ which of them may be copied, see [third-party.md](third-party.md#reference-only)
 
 | Profile | Expected setup (confirmed by a read-only module scan before use) |
 |---|---|
-| 2014 Audi A7 3.0 TDI (C7) | CAN 500k behind the J533 gateway; UDS on ISO-TP with 11-bit IDs: all 24 modules found so far answer UDS (#54), engine 0x7E0/0x7E8, head-up display 0x71B/0x785. A TP2.0/KWP2000-only module wouldn't show up in discovery, which only sends UDS. A 29-bit discovery range covers VAG's 0x17FC00xx IDs, untried on this car. A TP2.0 list names the 13 modules silent on ISO-TP (#92); in session 6 one of them, the passenger door (52), opened a channel (#124). It also has the 16 other addresses the gateway's `2A29` table marks like 52, some possibly modules that answer on ISO-TP (#169). The project no longer has this car, so the profile is community-maintained: changes rest on the recorded sessions and contributors' cars |
+| 2014 Audi A7 3.0 TDI (C7) | CAN 500k behind the J533 gateway; UDS on ISO-TP with 11-bit IDs: all 24 modules found so far answer UDS (#54), engine 0x7E0/0x7E8, head-up display 0x71B/0x785. A TP2.0/KWP2000-only module wouldn't show up in discovery, which only sends UDS. A 29-bit discovery range covers VAG's 0x17FC00xx IDs, untried on this car. A TP2.0 list names 12 of the 13 modules silent on ISO-TP (#92), all but the MMI (#89). Two of them opened a channel: the radio (TP2.0 number `52`) in session 6 (#124) and central electrics (`20`) in session 7 (#169). The project no longer has this car, so the profile is community-maintained: changes rest on the recorded sessions and contributors' cars |
 | 2014 Toyota Camry (XV50) | CAN 500k; OBD-II on 0x7DF/0x7E0+; enhanced diagnostics are KWP2000-style (e.g. 0x21 read by local ID) on ISO-TP; body modules sit behind 0x750 with an extended-address byte |
 | 2024 Toyota Venza (XU80, hybrid) | Not known yet: no session has run on it (#401) |
 
@@ -28,7 +28,7 @@ everything below. The built-in profiles are loaded by name (`Profile::builtin`),
 | `[vin]` | The VINs the car may have, which a command checks the car against ([below](#vin)) (optional). |
 | `[discovery]` | Where to look on 11-bit IDs for modules the profile doesn't list (optional). |
 | `[discovery_29bit]` | Where to look on 29-bit IDs (optional). |
-| `[discovery_tp20]` | The VAG addresses to try VW TP2.0 channel setups to (optional). Without it the narrowed policy allows no channel setup. |
+| `[discovery_tp20]` | The modules to try VW TP2.0 channel setups to (optional). Without it the narrowed policy allows no channel setup. |
 | `[gateway_list]` | The DIDs of a VAG gateway's installed-module list, which `scan` reads and compares with what answered (optional). |
 | `[[extended_data]]` | How to split the extended data records a module stores with a DTC ([below](#extended-data-records)) (optional). |
 
@@ -191,8 +191,24 @@ candidates allows them: `narrow` and `narrow_for_discovery` don't. Validation re
 - a module with an `extended_address` that uses either ID the other way round (its `request_id` as this `reply_id`, or
   its `response_id` as this `request_id`), or this `request_id` with another reply ID.
 
-`[discovery_tp20]` is `addresses`, the VAG addresses to try in order: at least one, none of them 0 (the tester's) or
-`0xF0` to `0xFF` (broadcasts), none twice.
+`[discovery_tp20]` is `modules`, the modules to try in order, at least one:
+
+```toml
+[discovery_tp20]
+modules = [
+    { number = 0x52, vag_address = 0x56 },  # radio
+]
+```
+
+- `number`: the TP2.0 number the [channel setup](tp20.md#frames) goes to. Not 0 (the tester's) or `0xF0` to `0xFF`
+  (broadcasts), and none twice.
+- `vag_address`: the module's VAG diagnostic address, as VCDS and the [gateway's list](#gateway-list) give it. None
+  twice.
+
+TP2.0 has numbers of its own, so the two differ: VAG address 52 is the passenger door, whose number is `23`. On the A7,
+`52` and `20` gave part numbers that VCDS scans have at 56 and 09. The other ten are what two 2012 A7s in the
+[CANHunter](https://github.com/OSUSecLab/CANHunter) dataset answered on, matched by the names they gave (#170); this car
+wasn't tried on them.
 
 ## Gateway list
 
@@ -308,6 +324,6 @@ answer UDS identification reads; change its `protocol` to `uds` to try it.
 
 `Profile::narrow` narrows a safety policy to the car's modules. Physical requests may then only go to a module's
 request ID, each approved request carries its module's reply ID, and TP2.0 channel setups may only go to the
-`discovery_tp20` addresses. `narrow_for_discovery` also allows the 11-bit candidates (`Profile::candidates`). For 29-bit or wide discovery, pass
+`discovery_tp20` numbers. `narrow_for_discovery` also allows the 11-bit candidates (`Profile::candidates`). For 29-bit or wide discovery, pass
 `candidates_29bit` or `wide_candidates` to `narrow_with` instead. A profile can only narrow the policy,
 never widen it.

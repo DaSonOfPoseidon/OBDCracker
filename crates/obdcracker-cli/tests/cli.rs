@@ -12,6 +12,9 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use fake_elm::FakeElm;
+use obdcracker_safety::{Policy, Protocol, Target};
+use obdcracker_sim::SimBus;
+use obdcracker_transport::Transport;
 
 // No serial ports are found unless a test lists some, so a test never reaches a real adapter.
 fn obdcracker(args: &[&str]) -> Output {
@@ -1880,7 +1883,7 @@ fn scan_discover_29bit_needs_a_profile() {
 
 #[test]
 fn sim_scan_discover_tp20_sets_up_a_channel_to_each_profile_address_after_the_scan() {
-    // The sim's A7 has no TP2.0 module (none is confirmed yet), so no address answers.
+    // The sim's A7 has no TP2.0 module, so no address answers.
     let log = temp_log("scan-tp20");
     let out = obdcracker(&[
         "--sim",
@@ -1897,7 +1900,7 @@ fn sim_scan_discover_tp20_sets_up_a_channel_to_each_profile_address_after_the_sc
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("TP2.0 discovery: 0 of 29 addresses answered"),
+        stdout.contains("TP2.0 discovery: 0 of 12 addresses answered"),
         "{stdout}"
     );
     let scanned = stdout.find("77A gateway F197 J533--Gateway").unwrap();
@@ -1910,11 +1913,12 @@ fn sim_scan_discover_tp20_sets_up_a_channel_to_each_profile_address_after_the_sc
         .lines()
         .filter(|l| l.contains(r#""dir":"tx","id":"200""#))
         .collect();
-    assert_eq!(setups.len(), 29, "{audit}");
+    assert_eq!(setups.len(), 12, "{audit}");
+    // The radio, VAG address 56, by its TP2.0 number.
     assert!(
-        setups[10].contains(r#""payload":"5F C0 00 10 00 03 01""#),
+        setups[9].contains(r#""payload":"52 C0 00 10 00 03 01""#),
         "{}",
-        setups[10]
+        setups[9]
     );
 }
 
@@ -1927,9 +1931,9 @@ fn dry_run_scan_discover_tp20_lists_the_channel_setups() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("200 05 C0 00 10 00 03 01"), "{stdout}");
-    assert!(stdout.contains("200 72 C0 00 10 00 03 01"), "{stdout}");
-    assert!(stdout.contains("200 7F C0 00 10 00 03 01"), "{stdout}");
+    assert!(stdout.contains("200 31 C0 00 10 00 03 01"), "{stdout}");
+    assert!(stdout.contains("200 53 C0 00 10 00 03 01"), "{stdout}");
+    assert!(stdout.contains("200 25 C0 00 10 00 03 01"), "{stdout}");
     assert!(stdout.contains("A8 (disconnect)"), "{stdout}");
     assert!(stdout.contains("22 F1 87 and 22 F1 9E"), "{stdout}");
     // Nothing was sent, so nothing could answer.
@@ -1963,12 +1967,13 @@ fn sim_scan_compares_the_gateways_list_with_the_modules_that_answered() {
         .unwrap_or_else(|| panic!("no gateway list in:\n{stdout}"));
     // The profile's VAG addresses 01, 02, 19, 82, 17, 03, 13, 8B, 3B, 44, 8E, 15, 08, 28, 53, 55, 6C,
     // 6D, 84, 85, 8F, 90 and AC answer; the gateway lists 17 and 03 twice, so each counts for both of its slots.
-    // The profile's 29 TP2.0 addresses aren't probed without --discover-tp20, so they're not tried.
+    // The profile's 12 TP2.0 modules aren't probed without --discover-tp20, so they're not tried.
     assert_eq!(
         summary,
-        "gateway lists 73 installed modules: 25 found, 29 not tried, 19 not in profile"
+        "gateway lists 73 installed modules: 25 found, 12 not tried, 36 not in profile"
     );
-    // The A7 profile has no module for 22 (request 0x71D) or 34 (request 0x755), and 05 is one of its TP2.0 addresses.
+    // The A7 profile has no module for 22 (request 0x71D) or 34 (request 0x755), and 05 is one of its TP2.0
+    // modules. Its TP2.0 number 22 is another module, the driver's door.
     for line in [
         "  05 not tried",
         "  22 not in profile (request 0x71D)",
@@ -2020,15 +2025,102 @@ fn sim_scan_with_tp20_discovery_calls_the_listed_addresses_it_tried_silent() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    // The A7 profile tries TP2.0 setups to 29 addresses, and the gateway lists every one.
+    // The A7 profile tries TP2.0 setups to 12 modules, and the gateway lists every one.
     assert!(
         stdout
             .lines()
             .any(|l| l
-                == "gateway lists 73 installed modules: 25 found, 29 silent, 19 not in profile"),
+                == "gateway lists 73 installed modules: 25 found, 12 silent, 36 not in profile"),
         "{stdout}"
     );
     assert!(stdout.lines().any(|l| l == "  05 silent"), "{stdout}");
+}
+
+// What the A7's two TP2.0 modules sent in session 13 (#359): the radio, number 52, on channel 4DB and
+// the central electrics, 20, on 518. Both refuse `1A 9B` and F19E, and give their part number.
+fn a7_tp20_frames(id: u32, frame: &[u8]) -> Vec<(u32, Vec<u8>)> {
+    let part = match (id, frame) {
+        (0x200, [0x52, 0xC0, ..]) => {
+            return vec![(0x252, vec![0x00, 0xD0, 0x00, 0x03, 0xDB, 0x04, 0x01])];
+        }
+        (0x200, [0x20, 0xC0, ..]) => {
+            return vec![(0x220, vec![0x00, 0xD0, 0x00, 0x03, 0x18, 0x05, 0x01])];
+        }
+        (0x4DB, _) => b"4G0035082G ",
+        (0x518, _) => b"4H0907063CG",
+        _ => return Vec::new(),
+    };
+    let sent = match frame {
+        [0xA0, ..] => vec![vec![0xA1, 0x0F, 0x8A, 0xFF, 0x4A, 0xFF]],
+        [0x10, 0x00, 0x02, 0x10, 0x89] => vec![vec![0xB1], vec![0x10, 0x00, 0x02, 0x50, 0x89]],
+        [0x11, 0x00, 0x02, 0x1A, 0x9B] => {
+            vec![vec![0xB2], vec![0x11, 0x00, 0x03, 0x7F, 0x1A, 0x11]]
+        }
+        [0x12, 0x00, 0x03, 0x22, 0xF1, 0x87] => vec![
+            vec![0xB3],
+            [&[0x22, 0x00, 0x0E, 0x62, 0xF1, 0x87], &part[..2]].concat(),
+            [&[0x23], &part[2..9]].concat(),
+            [&[0x14], &part[9..]].concat(),
+        ],
+        [0x13, 0x00, 0x03, 0x22, 0xF1, 0x9E] => {
+            vec![vec![0xB4], vec![0x15, 0x00, 0x03, 0x7F, 0x22, 0x31]]
+        }
+        [0xA8] => vec![vec![0xA8]],
+        _ => Vec::new(),
+    };
+    sent.into_iter().map(|frame| (0x300, frame)).collect()
+}
+
+#[test]
+fn a_module_that_answers_on_tp20_is_found_in_the_gateways_list_by_its_vag_address() {
+    // The simulated A7 answers on ISO-TP, and the frames above on TP2.0.
+    let mut car = SimBus::builtin("a7").unwrap();
+    let addr = wifi_adapter_answering(move |id, request| {
+        let target = match id {
+            0x7DF => Target::ObdFunctional,
+            0x700..=0x7FF => Target::Physical(id),
+            _ => return a7_tp20_frames(id, request),
+        };
+        let request = Policy::read_only()
+            .approve(Protocol::Uds, target, request)
+            .unwrap();
+        car.send(&request).unwrap();
+        std::iter::from_fn(|| car.recv(Duration::ZERO).ok())
+            .map(|reply| (reply.source, reply.payload))
+            .collect()
+    });
+    let log = temp_log("tp20-gateway-list");
+    let out = obdcracker(&[
+        "--tcp",
+        &addr.to_string(),
+        "--audit-log",
+        log.to_str().unwrap(),
+        "--profile",
+        "a7",
+        "scan",
+        "--discover-tp20",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for line in [
+        "TP2.0 52 gave channel 4DB (it answers on 300), closed",
+        "TP2.0 20 gave channel 518 (it answers on 300), closed",
+        "TP2.0 discovery: 2 of 12 addresses answered",
+        "TP2.0 52 F187 4G0035082G",
+        "TP2.0 20 F187 4H0907063CG",
+        // Two more than without them: the radio is 56 in the gateway's list, the electrics 09.
+        "gateway lists 73 installed modules: 27 found, 10 silent, 36 not in profile",
+        // The list's own 52 and 20 are other modules: the passenger door, whose number 23 didn't
+        // answer, and one the profile doesn't have.
+        "  52 silent",
+        "  20 not in profile",
+    ] {
+        assert!(stdout.lines().any(|l| l == line), "{line:?} in:\n{stdout}");
+    }
 }
 
 // ---- read-dids and --elm-segmenting ---------------------------------------------------------

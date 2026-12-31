@@ -6,8 +6,8 @@ use obdcracker_core::isotp::Addressing;
 use obdcracker_core::uds::UdsDtc;
 use obdcracker_core::vin;
 use obdcracker_profile::{
-    Decode, DidSession, DiscoveryExtended, Profile, ProfileError, Protocol, builtins_matching,
-    standard_decode,
+    Decode, DidSession, DiscoveryExtended, Profile, ProfileError, Protocol, Tp20Module,
+    builtins_matching, standard_decode,
 };
 use obdcracker_safety::{ModuleIds, NarrowingError, Policy, Target};
 use proptest::prelude::*;
@@ -1265,75 +1265,140 @@ fn the_a7_profile_has_a_29_bit_discovery_range_over_vags_ids() {
     );
 }
 
-fn with_tp20_discovery(addresses: &str) -> String {
-    format!("{MINIMAL}\n[discovery_tp20]\naddresses = [{addresses}]\n")
+// Each module is its TP2.0 number and its VAG address.
+fn with_tp20_discovery(modules: &[(u8, u8)]) -> String {
+    let modules: Vec<String> = modules
+        .iter()
+        .map(|(number, address)| format!("{{ number = {number}, vag_address = {address} }}"))
+        .collect();
+    format!(
+        "{MINIMAL}\n[discovery_tp20]\nmodules = [{}]\n",
+        modules.join(", ")
+    )
 }
 
 #[test]
-fn a_profile_narrows_tp20_channel_setups_to_its_addresses() {
-    let profile = Profile::from_toml(&with_tp20_discovery("0x5F, 0x09")).unwrap();
-    assert_eq!(profile.tp20_addresses(), [0x5F, 0x09]);
+fn a_profile_narrows_tp20_channel_setups_to_its_numbers() {
+    let profile = Profile::from_toml(&with_tp20_discovery(&[(0x52, 0x56), (0x20, 0x09)])).unwrap();
+    assert_eq!(
+        profile.tp20_modules(),
+        [
+            Tp20Module {
+                number: 0x52,
+                vag_address: 0x56,
+            },
+            Tp20Module {
+                number: 0x20,
+                vag_address: 0x09,
+            },
+        ]
+    );
     let narrowed = [
         profile.narrow(Policy::read_only()).unwrap(),
         profile.narrow_for_discovery(Policy::read_only()).unwrap(),
         profile.narrow_with(Policy::read_only(), &[]).unwrap(),
     ];
     for policy in narrowed {
-        assert!(policy.approve_tp20_setup(0x5F).is_ok());
-        assert!(policy.approve_tp20_setup(0x01).is_err());
+        assert!(policy.approve_tp20_setup(0x52).is_ok());
+        // A listed module's VAG address isn't where its setup goes.
+        assert!(policy.approve_tp20_setup(0x56).is_err());
     }
     // Without a list, a profile allows no channel setup at all.
     let none = Profile::from_toml(MINIMAL).unwrap();
-    assert_eq!(none.tp20_addresses(), Vec::<u8>::new());
+    assert_eq!(none.tp20_modules(), []);
     assert!(
         none.narrow(Policy::read_only())
             .unwrap()
-            .approve_tp20_setup(0x5F)
+            .approve_tp20_setup(0x52)
             .is_err()
     );
 }
 
 #[test]
-fn rejects_tp20_address_lists_that_are_empty_repeat_or_name_the_tester_or_a_broadcast() {
-    for (addresses, error) in [
-        ("", ProfileError::EmptyTp20Discovery),
-        ("0x00", ProfileError::Tp20Address(0x00)),
-        ("0x5F, 0xF0", ProfileError::Tp20Address(0xF0)),
-        ("0xFF", ProfileError::Tp20Address(0xFF)),
-        ("0x5F, 0x09, 0x5F", ProfileError::Tp20Address(0x5F)),
+fn rejects_tp20_lists_that_are_empty_repeat_or_name_the_tester_or_a_broadcast() {
+    for (modules, error) in [
+        (&[][..], ProfileError::EmptyTp20Discovery),
+        (&[(0x00, 0x56)], ProfileError::Tp20Number(0x00)),
+        (
+            &[(0x52, 0x56), (0xF0, 0x09)],
+            ProfileError::Tp20Number(0xF0),
+        ),
+        (&[(0xFF, 0x56)], ProfileError::Tp20Number(0xFF)),
+        (
+            &[(0x52, 0x56), (0x20, 0x09), (0x52, 0x47)],
+            ProfileError::Tp20Number(0x52),
+        ),
+        (
+            &[(0x52, 0x56), (0x20, 0x09), (0x53, 0x56)],
+            ProfileError::DuplicateVagAddress(0x56),
+        ),
     ] {
         assert_eq!(
-            Profile::from_toml(&with_tp20_discovery(addresses)),
+            Profile::from_toml(&with_tp20_discovery(modules)),
             Err(error),
-            "{addresses}"
+            "{modules:02X?}"
         );
     }
-    assert!(Profile::from_toml(&with_tp20_discovery("0x01, 0xEF")).is_ok());
-    assert!(matches!(
-        Profile::from_toml(&with_tp20_discovery("0x100")),
-        Err(ProfileError::Toml(_))
-    ));
+    assert!(Profile::from_toml(&with_tp20_discovery(&[(0x01, 0x05), (0xEF, 0x09)])).is_ok());
+    // One module's number may be another's VAG address.
+    assert!(Profile::from_toml(&with_tp20_discovery(&[(0x52, 0x56), (0x23, 0x52)])).is_ok());
+}
+
+#[test]
+fn a_tp20_module_needs_its_number_and_its_vag_address() {
+    for list in [
+        "modules = [{ number = 0x52 }]",
+        "modules = [{ vag_address = 0x56 }]",
+        "modules = [{ number = 0x100, vag_address = 0x56 }]",
+        "modules = [{ number = 0x52, vag_address = 0x100 }]",
+        "modules = [0x52]",
+        // The list of bare addresses this replaced, which held VAG ones (#170).
+        "addresses = [0x52]",
+    ] {
+        assert!(
+            matches!(
+                Profile::from_toml(&format!("{MINIMAL}\n[discovery_tp20]\n{list}\n")),
+                Err(ProfileError::Toml(_))
+            ),
+            "{list}"
+        );
+    }
 }
 
 #[test]
 fn the_a7_profile_lists_the_modules_silent_on_iso_tp_for_tp20() {
     let profile = Profile::builtin("a7").unwrap();
+    let listed: Vec<(u8, u8)> = profile
+        .tp20_modules()
+        .iter()
+        .map(|module| (module.vag_address, module.number))
+        .collect();
+    // The table in #170 but for the MMI, 5F at 4D: its channel may use an ID the policy refuses
+    // (#89).
     assert_eq!(
-        profile.tp20_addresses(),
+        listed,
         [
-            0x05, 0x09, 0x0E, 0x16, 0x36, 0x42, 0x46, 0x47, 0x52, 0x56, 0x5F, 0x62, 0x72,
-            // The gateway's 2A29 table marks these 02, as it does 52 (#124). Some may be modules
-            // that answer on ISO-TP: a setup to one is still a read, and shows what 02 means.
-            0x06, 0x10, 0x14, 0x18, 0x1E, 0x20, 0x2E, 0x30, 0x3C, 0x3D, 0x3E, 0x48, 0x57, 0x5B,
-            0x69, 0x7F
+            (0x05, 0x31),
+            (0x09, 0x20),
+            (0x0E, 0x58),
+            (0x16, 0x2A),
+            (0x36, 0x26),
+            (0x42, 0x22),
+            (0x46, 0x21),
+            (0x47, 0x53),
+            (0x52, 0x23),
+            (0x56, 0x52),
+            (0x62, 0x24),
+            (0x72, 0x25),
         ]
     );
-    // None is the VAG address of a module the profile reaches on ISO-TP, where the profile knows
-    // that module's address.
+    // None is a module the profile reaches on ISO-TP, where the profile knows that module's VAG
+    // address. TP2.0 numbers are no part of this: 53 is the sound system's, and the parking
+    // brake's VAG address.
     for module in &profile.modules {
         if let Some(address) = module.vag_address {
             assert!(
-                !profile.tp20_addresses().contains(&address),
+                !listed.iter().any(|&(listed, _)| listed == address),
                 "{address:02X}"
             );
         }

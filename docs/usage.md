@@ -318,10 +318,10 @@ bitmaps and each PID in it) and 1 or more for the mode 06 bitmaps. With no ECU k
 
 If the profile has a `[gateway_list]` ([profiles](profiles.md#gateway-list)) and its gateway answered, scan ends by
 reading the gateway's installed-module list and comparing it with the modules it tried (this example is a scan with
-`--discover-tp20`; without it the 29 `silent` addresses are `not tried`):
+`--discover-tp20`; without it the 12 `silent` addresses are `not tried`):
 
 ```
-gateway lists 73 installed modules: 25 found, 29 silent, 19 not in profile
+gateway lists 73 installed modules: 25 found, 12 silent, 36 not in profile
   05 silent
   34 not in profile (request 0x755)
   22 not in profile (request 0x71D)
@@ -441,17 +441,17 @@ ends the command with status 2 and nothing sent. With `--dry-run` it prints the 
 obdcracker --profile a7 scan --discover-tp20  # then look for VW TP2.0 modules
 ```
 
-After the scan, sends a VW TP2.0 channel setup (`<address> C0 00 10 00 03 01` on 0x200) to each address in the
-profile's TP2.0 list. On the A7 these are the 13 modules that stayed silent on ISO-TP (#92), and the 16 other
-addresses the gateway's `2A29` table marks like the passenger door's (52, #169). Some of those may be modules that
-answer on ISO-TP; a setup to one is still a read. For each module that
+After the scan, sends a VW TP2.0 channel setup (`<number> C0 00 10 00 03 01` on 0x200) to each module in the
+profile's TP2.0 list. On the A7 these are 12 of the 13 modules that stayed silent on ISO-TP (#92), all but the MMI
+(#89). The `TP2.0` lines show a module's TP2.0 number, while the gateway list shows its VAG address: the A7's radio is
+`TP2.0 52` in the first and `56` in the second ([profiles](profiles.md#discovery-ranges)). For each module that
 answers, it shows the channel it gave, a refusal or the bytes it sent. It then closes each channel with `A8`. Then, for
 each module that gave a channel, it opens one again, asks for VAG's diagnostic session (`10 89`, which the modules want
 before they answer reads: car session 9's module 52 answered `1A 9B` with `7F 1A 11` without it), reads the module's
 identification (KWP2000 `1A 9B`), showing the bytes and their printable text, and closes the channel, which ends the
 session ([how](tp20.md#data-transfer)). A module that answers `1A 9B` with `7F 1A 11` (service not supported, whatever the
 session) is asked on the same channel for its part number (`22 F1 87`) and its ODX name (`22 F1 9E`) instead, one request
-each, since KWP2000's `22` takes one identifier. Each is a line of its own, `TP2.0 52 F187 4G8959802B`: the text if it's
+each, since KWP2000's `22` takes one identifier. Each is a line of its own, `TP2.0 52 F187 4G0035082G`: the text if it's
 printable, written as scan writes a DID's text (the padding a module adds is dropped, and it's quoted only when it starts
 with `(`, `[` or `"`), the bytes in brackets if not, `(empty)` for no value, `refused (...)` or
 `not read (...)` otherwise, with the reply's bytes if it isn't `62` and the ID asked for. A read that fails closes the

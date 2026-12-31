@@ -507,8 +507,8 @@ fn interface_echoes() -> bool {
 
 // A VW TP2.0 module at address 1, written out frame by frame here and not taken from the sim, so
 // what the tester sends is checked against a second reading of the layouts (docs/tp20.md). It
-// answers on a channel it opens: the module sends on 0x300 and listens on 0x740 (the passenger
-// door's answer in session 6), and every frame it sends is as long as the layout says.
+// answers on a channel it opens: the module sends on 0x300 and listens on 0x740 (the radio's
+// answer in session 6), and every frame it sends is as long as the layout says.
 fn run_tp20_car(mut socket: CanSocket, stop: &AtomicBool, seen: &Seen) {
     let send = |socket: &mut CanSocket, id: u32, data: &[u8]| {
         socket.write_all(&raw_frame(id, data)).unwrap();

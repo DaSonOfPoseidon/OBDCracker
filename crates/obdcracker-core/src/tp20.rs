@@ -1,8 +1,8 @@
 //! VW TP2.0, the transport VAG's older modules use for KWP2000 on CAN: channel setup, data
 //! frames with ACKs, keep-alive and disconnect. See [`docs/tp20.md#frames`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/tp20.md#frames).
 //!
-//! There is no public standard, and only the channel setup and disconnect are confirmed on the
-//! A7 (#124), so every reply is checked exactly.
+//! There is no public standard, and an A7 has confirmed only part of it (channel setup, short
+//! reads and disconnect), so every reply is checked exactly.
 
 use core::fmt;
 use core::time::Duration;

@@ -21,7 +21,7 @@ mod sim_module;
 
 use sim_module::Tp20Module;
 
-// The passenger door's answer in session 6: the module sends on 0x300 and listens on 0x740.
+// The radio's answer in session 6: the module sends on 0x300 and listens on 0x740.
 pub(in crate::raw) const SETUP_REPLY: [u8; 7] = [0x00, 0xD0, 0x00, 0x03, 0x40, 0x07, 0x01];
 pub(in crate::raw) const SETUP_REQUEST: [u8; 7] = [0x01, 0xC0, 0x00, 0x10, 0x00, 0x03, 0x01];
 const SETUP_ANSWER_ID: u32 = 0x201;

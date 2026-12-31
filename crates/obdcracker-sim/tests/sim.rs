@@ -1118,23 +1118,23 @@ fn a_tp20_module_opens_a_channel_and_closes_it_once() {
         receive_id: 0x300,
     };
     let mut bus = a7();
-    bus.add_tp20(0x5F, channel).unwrap();
+    bus.add_tp20(0x52, channel).unwrap();
     let policy = Profile::builtin("a7")
         .unwrap()
         .narrow(Policy::read_only())
         .unwrap();
-    let found = probe(&mut bus, &policy, &[0x09, 0x5F], Timing::default()).unwrap();
+    let found = probe(&mut bus, &policy, &[0x20, 0x52], Timing::default()).unwrap();
     assert_eq!(
         found,
         [Probed {
-            address: 0x5F,
+            address: 0x52,
             answer: Answer::Channel(channel),
             disconnect: Some(Disconnect::Closed),
         }]
     );
-    let setup = policy.approve_tp20_setup(0x5F).unwrap();
+    let setup = policy.approve_tp20_setup(0x52).unwrap();
     let channel = policy
-        .tp20_channel(&setup, 0x25F, &[0x00, 0xD0, 0x00, 0x03, 0x40, 0x07, 0x01])
+        .tp20_channel(&setup, 0x252, &[0x00, 0xD0, 0x00, 0x03, 0x40, 0x07, 0x01])
         .unwrap();
     let disconnect = policy.approve_tp20_disconnect(&channel).unwrap();
     bus.send(&disconnect).unwrap();
@@ -1184,15 +1184,15 @@ mod tp20_reads {
 
     use super::*;
 
-    const DOOR: u8 = 0x52;
+    const RADIO: u8 = 0x52;
 
-    // The A7 with its passenger door on TP2.0, answering `1A 9B` with a 160-byte identification:
+    // The A7 with its radio on TP2.0, answering `1A 9B` with a 160-byte identification:
     // 24 frames with its length, so the tester ACKs once mid-answer (block size 15) and once at
     // the end.
-    fn door() -> (SimBus, Vec<u8>) {
+    fn radio() -> (SimBus, Vec<u8>) {
         let mut bus = a7();
         bus.add_tp20(
-            DOOR,
+            RADIO,
             Channel {
                 send_id: 0x740,
                 receive_id: 0x300,
@@ -1201,9 +1201,9 @@ mod tp20_reads {
         .unwrap();
         let mut identification = vec![0x5A, 0x9B];
         identification.extend((b'A'..=b'Z').cycle().take(158));
-        bus.add_tp20_answer(DOOR, &[0x1A, 0x9B], &identification)
+        bus.add_tp20_answer(RADIO, &[0x1A, 0x9B], &identification)
             .unwrap();
-        bus.add_tp20_answer(DOOR, &[0x21, 0x01], &[0x61, 0x01, 0x12, 0x34])
+        bus.add_tp20_answer(RADIO, &[0x21, 0x01], &[0x61, 0x01, 0x12, 0x34])
             .unwrap();
         (bus, identification)
     }
@@ -1213,14 +1213,15 @@ mod tp20_reads {
             .unwrap()
             .narrow(Policy::read_only())
             .unwrap()
-            .narrowed_to_tp20(&[DOOR])
+            .narrowed_to_tp20(&[RADIO])
     }
 
     #[test]
     fn a_long_answer_comes_back_whole_one_block_at_a_time() {
-        let (mut bus, identification) = door();
+        let (mut bus, identification) = radio();
         let policy = policy();
-        let mut session = ChannelSession::open(&mut bus, &policy, DOOR, Timing::default()).unwrap();
+        let mut session =
+            ChannelSession::open(&mut bus, &policy, RADIO, Timing::default()).unwrap();
         assert_eq!(session.parameters().block_size, 15);
         assert_eq!(session.request(&[0x1A, 0x9B]).unwrap(), identification);
         assert_eq!(
@@ -1254,11 +1255,11 @@ mod tp20_reads {
     #[test]
     fn a_lost_frame_closes_the_channel_rather_than_misreading_the_answer() {
         for lost in [0, 1, 14, 15, 23] {
-            let (mut bus, _) = door();
-            bus.lose_tp20_frame(DOOR, lost);
+            let (mut bus, _) = radio();
+            bus.lose_tp20_frame(RADIO, lost);
             let policy = policy();
             let mut session =
-                ChannelSession::open(&mut bus, &policy, DOOR, Timing::default()).unwrap();
+                ChannelSession::open(&mut bus, &policy, RADIO, Timing::default()).unwrap();
             let result = session.request(&[0x1A, 0x9B]);
             assert!(
                 matches!(
@@ -1279,26 +1280,27 @@ mod tp20_reads {
 
     #[test]
     fn requests_the_module_has_no_answer_for_are_refused() {
-        let (mut bus, _) = door();
+        let (mut bus, _) = radio();
         let policy = policy();
-        let mut session = ChannelSession::open(&mut bus, &policy, DOOR, Timing::default()).unwrap();
+        let mut session =
+            ChannelSession::open(&mut bus, &policy, RADIO, Timing::default()).unwrap();
         assert_eq!(session.request(&[0x21, 0x02]).unwrap(), [0x7F, 0x21, 0x31]);
         assert_eq!(session.request(&[0x18, 0x02]).unwrap(), [0x7F, 0x18, 0x11]);
     }
 
     #[test]
     fn a_module_that_wants_vags_session_refuses_reads_until_it_is_entered() {
-        let (mut bus, identification) = door();
-        assert!(bus.require_tp20_session(DOOR).is_err());
-        bus.add_tp20_answer(DOOR, &[0x10, 0x89], &[0x50, 0x89])
+        let (mut bus, identification) = radio();
+        assert!(bus.require_tp20_session(RADIO).is_err());
+        bus.add_tp20_answer(RADIO, &[0x10, 0x89], &[0x50, 0x89])
             .unwrap();
         assert!(bus.require_tp20_session(0x5F).is_err());
-        bus.require_tp20_session(DOOR).unwrap();
+        bus.require_tp20_session(RADIO).unwrap();
         let policy = policy();
         for _ in 0..2 {
             // Each channel starts in the default session.
             let mut session =
-                ChannelSession::open(&mut bus, &policy, DOOR, Timing::default()).unwrap();
+                ChannelSession::open(&mut bus, &policy, RADIO, Timing::default()).unwrap();
             assert_eq!(session.request(&[0x1A, 0x9B]).unwrap(), [0x7F, 0x1A, 0x11]);
             assert_eq!(session.request(&[0x21, 0x01]).unwrap(), [0x7F, 0x21, 0x11]);
             assert_eq!(session.request(&[0x10, 0x89]).unwrap(), [0x50, 0x89]);
@@ -1309,19 +1311,19 @@ mod tp20_reads {
 
     #[test]
     fn a_tp20_answer_must_answer_a_read_that_fits_one_frame() {
-        let (mut bus, _) = door();
+        let (mut bus, _) = radio();
         for (address, request, answer) in [
             (0x5F, &[0x1A, 0x9B][..], &[0x5A, 0x9B][..]),
-            (DOOR, &[0x2E, 0xF1, 0x98], &[0x6E, 0xF1, 0x98]),
-            (DOOR, &[0x31, 0x01], &[0x71, 0x01]),
-            (DOOR, &[0x18, 0x02, 0xFF, 0xFF, 0x00, 0x00], &[0x58, 0x00]),
-            (DOOR, &[0x21, 0x01], &[0x61, 0x01]),
-            (DOOR, &[0x21, 0x03], &[0x61, 0x04]),
-            (DOOR, &[0x21, 0x03], &[0x7F, 0x21, 0x78]),
-            (DOOR, &[0x21, 0x03], &[]),
+            (RADIO, &[0x2E, 0xF1, 0x98], &[0x6E, 0xF1, 0x98]),
+            (RADIO, &[0x31, 0x01], &[0x71, 0x01]),
+            (RADIO, &[0x18, 0x02, 0xFF, 0xFF, 0x00, 0x00], &[0x58, 0x00]),
+            (RADIO, &[0x21, 0x01], &[0x61, 0x01]),
+            (RADIO, &[0x21, 0x03], &[0x61, 0x04]),
+            (RADIO, &[0x21, 0x03], &[0x7F, 0x21, 0x78]),
+            (RADIO, &[0x21, 0x03], &[]),
             // VAG's session is exactly `10 89`.
-            (DOOR, &[0x10, 0x81], &[0x50, 0x81]),
-            (DOOR, &[0x10, 0x89, 0x00], &[0x50, 0x89]),
+            (RADIO, &[0x10, 0x81], &[0x50, 0x81]),
+            (RADIO, &[0x10, 0x89, 0x00], &[0x50, 0x89]),
         ] {
             assert!(
                 matches!(
@@ -1332,9 +1334,9 @@ mod tp20_reads {
             );
         }
         let long = [&[0x61, 0x03][..], &vec![0; 0xFFFE]].concat();
-        assert!(bus.add_tp20_answer(DOOR, &[0x21, 0x03], &long).is_err());
+        assert!(bus.add_tp20_answer(RADIO, &[0x21, 0x03], &long).is_err());
         assert!(
-            bus.add_tp20_answer(DOOR, &[0x21, 0x03], &long[..0xFFFF])
+            bus.add_tp20_answer(RADIO, &[0x21, 0x03], &long[..0xFFFF])
                 .is_ok()
         );
     }
