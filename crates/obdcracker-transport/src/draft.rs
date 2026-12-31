@@ -13,8 +13,10 @@ use obdcracker_profile::draft::Draft;
 use obdcracker_profile::{
     Decode, DidDef, DidSession, Module, Profile, ProfileError, Protocol, VinRule, standard_decode,
 };
+use obdcracker_safety::{ModuleIds, NarrowingError, Policy};
 
 use crate::audit_log::{Entry, Record};
+use crate::fingerprint::id_label;
 
 const FUNCTIONAL: u32 = 0x7DF;
 // The request IDs ISO 15765-4 pairs with the reply IDs 8 above them.
@@ -113,18 +115,14 @@ pub fn from_log(entries: &[Entry], options: &Options) -> Result<Draft, DraftErro
         match &entry.record {
             Record::Tx {
                 id,
-                address: Some(address),
-                ..
-            } => log.sub_addressed_request(*id, *address),
-            Record::Tx { id, payload, .. } => log.request(*id, payload, entry.ts_ms),
+                address,
+                payload,
+            } => log.request(*id, *address, payload, entry.ts_ms),
             Record::Rx {
                 id,
-                address: Some(_),
-                ..
-            } => {
-                log.sub_addressed_ids.insert(*id);
-            }
-            Record::Rx { id, payload, .. } => log.reply(*id, payload, entry)?,
+                address,
+                payload,
+            } => log.reply(*id, *address, payload, entry)?,
             Record::Command { command, answer } => log.command(command, answer),
             _ => {}
         }
@@ -135,6 +133,8 @@ pub fn from_log(entries: &[Entry], options: &Options) -> Result<Draft, DraftErro
 // The request replies are matched against.
 struct Request<'a> {
     id: u32,
+    // The extended address, if the module is behind one.
+    address: Option<u8>,
     payload: &'a [u8],
     // The modules that said response-pending to it.
     pending: BTreeSet<u32>,
@@ -149,7 +149,10 @@ struct Samples {
     printable: bool,
 }
 
-// What one pair of request and reply IDs showed.
+// The request ID, reply ID and extended address one module answered with.
+type Pair = (u32, u32, Option<u8>);
+
+// What one such pairing showed.
 #[derive(Default)]
 struct Seen {
     uds: bool,
@@ -188,14 +191,14 @@ impl Seen {
 struct Log<'a> {
     open: Option<Request<'a>>,
     requested: bool,
-    // Request IDs whose module may be in the extended session, and when it last heard or sent a
-    // frame.
-    extended: BTreeMap<u32, u64>,
-    pairs: BTreeMap<(u32, u32), Seen>,
-    // The request ID and address of each sub-addressed module a request went to, and every ID such
-    // a request or reply used.
-    sub_addressed: BTreeSet<(u32, u8)>,
+    // Request IDs, with their extended address, whose module may be in the extended session, and
+    // when it last heard or sent a frame.
+    extended: BTreeMap<(u32, Option<u8>), u64>,
+    pairs: BTreeMap<Pair, Seen>,
+    // Every ID a request to or a reply from a sub-addressed module used.
     sub_addressed_ids: BTreeSet<u32>,
+    // The request ID and address of each request the policy would refuse for its address.
+    refused: BTreeSet<(u32, u8)>,
     // The VIN and the line it was first read on.
     vin: Option<(String, usize)>,
     protocol_set: bool,
@@ -204,13 +207,13 @@ struct Log<'a> {
 }
 
 impl<'a> Log<'a> {
-    fn request(&mut self, id: u32, payload: &'a [u8], now: u64) {
+    fn request(&mut self, id: u32, address: Option<u8>, payload: &'a [u8], now: u64) {
         // Only here: a reply can take longer than this to arrive, and the module heard its request
         // in time.
         self.extended
             .retain(|_, last| now.saturating_sub(*last) <= SESSION_LAPSE_MS);
         for (module, last) in &mut self.extended {
-            if *module == id || id == FUNCTIONAL {
+            if *module == (id, address) || id == FUNCTIONAL {
                 *last = now;
             }
         }
@@ -219,13 +222,20 @@ impl<'a> Log<'a> {
             return;
         }
         self.requested = true;
-        let was_extended = self.extended.contains_key(&id);
+        let was_extended = self.extended.contains_key(&(id, address));
         // Unanswered, it may still have switched the module.
         if matches!(payload, [0x10, 0x03 | 0x83]) {
-            self.extended.insert(id, now);
+            self.extended.insert((id, address), now);
         }
         self.open = None;
-        if id > 0x7FF {
+        if address.is_some() {
+            self.sub_addressed_ids.insert(id);
+        }
+        if let Some(address) = address
+            && refused_address(address)
+        {
+            self.refused.insert((id, address));
+        } else if id > 0x7FF {
             self.ignored
                 .insert("29-bit frames were skipped: a draft holds 11-bit modules only");
         } else if id == TP20_SETUP {
@@ -234,20 +244,12 @@ impl<'a> Log<'a> {
         } else {
             self.open = Some(Request {
                 id,
+                address,
                 payload,
                 pending: BTreeSet::new(),
                 was_extended,
             });
         }
-    }
-
-    // A draft holds no sub-addressed module yet (#112), and nothing of one may be read as the
-    // plain module on the same IDs.
-    fn sub_addressed_request(&mut self, id: u32, address: u8) {
-        self.requested = true;
-        self.open = None;
-        self.sub_addressed.insert((id, address));
-        self.sub_addressed_ids.insert(id);
     }
 
     fn command(&mut self, command: &str, answer: &str) {
@@ -262,8 +264,17 @@ impl<'a> Log<'a> {
         }
     }
 
-    fn reply(&mut self, source: u32, reply: &[u8], entry: &Entry) -> Result<(), DraftError> {
-        let Some(open) = self.open.as_mut() else {
+    fn reply(
+        &mut self,
+        source: u32,
+        address: Option<u8>,
+        reply: &[u8],
+        entry: &Entry,
+    ) -> Result<(), DraftError> {
+        if address.is_some() {
+            self.sub_addressed_ids.insert(source);
+        }
+        let Some(open) = self.open.as_mut().filter(|open| open.address == address) else {
             return Ok(());
         };
         let asked = if open.id == FUNCTIONAL && OBD_REPLIES.contains(&source) {
@@ -271,7 +282,7 @@ impl<'a> Log<'a> {
         } else {
             open.id
         };
-        if let Some(last) = self.extended.get_mut(&asked) {
+        if let Some(last) = self.extended.get_mut(&(asked, address)) {
             *last = entry.ts_ms;
         }
         let Some(&sid) = open.payload.first() else {
@@ -292,7 +303,7 @@ impl<'a> Log<'a> {
         } else {
             return Ok(());
         };
-        let seen = self.pairs.entry((request, source)).or_default();
+        let seen = self.pairs.entry((request, source, address)).or_default();
         let outcome = response::positive(sid, reply);
         let refusal = match outcome {
             Err(ReplyError::Negative(negative)) => Some(negative.nrc),
@@ -307,10 +318,10 @@ impl<'a> Log<'a> {
             0x19 | 0x22 if refusal == Some(Nrc::ServiceNotSupported) => seen.unsupported = true,
             0x19 | 0x22 => seen.uds = true,
             0x10 if refusal.is_some() && !open.was_extended => {
-                self.extended.remove(&request);
+                self.extended.remove(&(request, address));
             }
             0x10 if reply.starts_with(&[0x50, 0x01]) => {
-                self.extended.remove(&request);
+                self.extended.remove(&(request, address));
             }
             _ => {}
         }
@@ -331,7 +342,7 @@ impl<'a> Log<'a> {
                         }
                     }
                 }
-                seen.sample(did, data, self.extended.contains_key(&request));
+                seen.sample(did, data, self.extended.contains_key(&(request, address)));
             } else if did == uds::did::VIN {
                 self.ignored.insert(BAD_VIN);
             }
@@ -398,10 +409,10 @@ impl<'a> Log<'a> {
             years: None,
         });
 
-        notes.extend(self.sub_addressed.iter().map(|(id, address)| {
+        notes.extend(self.refused.iter().map(|&(id, address)| {
             format!(
-                "skipped the requests to {id:03X} {address:02X}: a draft holds no module with an \
-                 extended address yet"
+                "skipped the requests to {}: the policy refuses that extended address",
+                id_label(id, Some(address))
             )
         }));
         let modules = modules(self.pairs, &self.sub_addressed_ids, &mut header, &mut notes);
@@ -430,35 +441,59 @@ impl<'a> Log<'a> {
     }
 }
 
+fn refused_address(address: u8) -> bool {
+    // Any 11-bit pair a module could have, so only the address can be refused.
+    let probe = ModuleIds {
+        request: 0x750,
+        reply: 0x758,
+        address: Some(address),
+    };
+    matches!(
+        Policy::read_only().narrowed_to(&[probe]),
+        Err(NarrowingError::Address(_))
+    )
+}
+
+// Whether the draft couldn't say, or the policy couldn't tell, which of two pairings a frame on
+// an ID they share is from.
+fn clash((request, reply, address): Pair, (other_request, other_reply, other): Pair) -> bool {
+    [other_request, other_reply]
+        .iter()
+        .any(|&id| id == request || id == reply)
+        && (address.is_none()
+            || other.is_none()
+            || address == other
+            || other_request == reply
+            || other_reply == request
+            || (other_request == request && other_reply != reply))
+}
+
 // A module for each pairing that can be told apart and showed which protocol it speaks.
 fn modules(
-    pairs: BTreeMap<(u32, u32), Seen>,
+    pairs: BTreeMap<Pair, Seen>,
     sub_addressed_ids: &BTreeSet<u32>,
     header: &mut Vec<String>,
     notes: &mut Vec<String>,
 ) -> Vec<Module> {
-    // How many pairings use each ID, at either end.
-    let mut uses = BTreeMap::<u32, usize>::new();
-    for &(request, reply) in pairs.keys() {
-        *uses.entry(request).or_default() += 1;
-        *uses.entry(reply).or_default() += 1;
-    }
+    let keys: Vec<Pair> = pairs.keys().copied().collect();
     let mut modules = Vec::new();
-    for ((request, reply), seen) in pairs {
-        let pair = format!("{request:03X} answered on {reply:03X}");
-        if uses[&request] > 1 || uses[&reply] > 1 {
-            notes.push(format!(
-                "left out {pair}: one of those IDs is in another pairing too, so which module is \
-                 where isn't known"
-            ));
-            continue;
-        }
-        if [request, reply]
-            .iter()
-            .any(|id| sub_addressed_ids.contains(id))
+    for (key @ (request, reply, address), seen) in pairs {
+        let label = id_label(request, address);
+        let pair = format!("{label} answered on {}", id_label(reply, address));
+        if address.is_none()
+            && [request, reply]
+                .iter()
+                .any(|id| sub_addressed_ids.contains(id))
         {
             notes.push(format!(
                 "left out {pair}: a module with an extended address uses one of those IDs"
+            ));
+            continue;
+        }
+        if request == reply || keys.iter().any(|&other| other != key && clash(key, other)) {
+            notes.push(format!(
+                "left out {pair}: one of those IDs is in another pairing too, so which module is \
+                 where isn't known"
             ));
             continue;
         }
@@ -473,7 +508,7 @@ fn modules(
             Protocol::Uds
         } else if seen.unsupported {
             header.push(format!(
-                "module {request:03X}: kwp2000 is unconfirmed, it answered only \"service not \
+                "module {label}: kwp2000 is unconfirmed, it answered only \"service not \
                  supported\" to UDS reads."
             ));
             Protocol::Kwp2000
@@ -486,18 +521,18 @@ fn modules(
             notes.push(format!("left out {pair}: {only}"));
             continue;
         };
-        note_dids(notes, request, &seen);
+        note_dids(notes, &label, &seen);
         modules.push(Module {
-            name: match request {
-                0x7E0 => "engine".to_owned(),
-                0x7E1 => "transmission".to_owned(),
-                _ => format!("module {request:03X}"),
+            name: match (request, address) {
+                (0x7E0, None) => "engine".to_owned(),
+                (0x7E1, None) => "transmission".to_owned(),
+                _ => format!("module {label}"),
             },
             vag_address: None,
             request_id: request,
             response_id: reply,
             protocol,
-            extended_address: None,
+            extended_address: address,
             dids: seen.dids.into_iter().map(did_def).collect(),
             dtcs: Vec::new(),
         });
@@ -507,13 +542,13 @@ fn modules(
 
 // The DIDs the draft doesn't list: read only in the extended session, asked for only in reads of
 // several (whose replies may have left some out), or answered with a malformed value.
-fn note_dids(notes: &mut Vec<String>, request: u32, seen: &Seen) {
+fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
     let mut note = |dids: Vec<u16>, why: &str| {
         if !dids.is_empty() {
             let plural = if dids.len() == 1 { "" } else { "s" };
             let dids: Vec<String> = dids.iter().map(|did| format!("{did:04X}")).collect();
             notes.push(format!(
-                "module {request:03X}: left out DID{plural} {}, {why}",
+                "module {label}: left out DID{plural} {}, {why}",
                 dids.join(", ")
             ));
         }

@@ -4,7 +4,7 @@
 
 use obdcracker_core::response::{Error as ReplyError, Nrc};
 use obdcracker_core::uds::{self, DtcStatus, UdsDtc};
-use obdcracker_safety::{Policy, Protocol, Target};
+use obdcracker_safety::{Policy, Protocol};
 
 use crate::fingerprint::{FingerprintError, ReadError, UdsModule, ask};
 use crate::{Timing, Transport};
@@ -99,7 +99,7 @@ pub fn read_dtc_detail<T: Transport + ?Sized>(
     record: u8,
     timing: Timing,
 ) -> Result<DtcDetail, FingerprintError> {
-    let target = Target::physical(module.request_id);
+    let target = module.target();
     let approve = |payload: &[u8]| {
         policy
             .approve(Protocol::Uds, target, payload)

@@ -227,6 +227,7 @@ fn reads_a_modules_dids_with_each_poll() {
         name: "engine".to_owned(),
         request_id: 0x7E0,
         response_id: 0x7E8,
+        address: None,
     };
     let dids = vec![DidPoll {
         module: engine.clone(),

@@ -1264,6 +1264,7 @@ fn the_extended_session_needs_the_modules_reply_id_before_anything_is_sent() {
         name: "instruments".into(),
         request_id: 0x714,
         response_id: 0x77E,
+        address: None,
     };
     let mut car = session_car(ENTERED);
     let err = scan_with(

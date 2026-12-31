@@ -10,7 +10,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use obdcracker_core::obd::{self, MAX_PIDS_PER_REQUEST, Value};
-use obdcracker_core::response::Error as ReplyError;
+use obdcracker_core::response::{Error as ReplyError, Nrc};
 use obdcracker_core::uds;
 use obdcracker_safety::{Approved, Policy, Protocol, Rejection, Target};
 
@@ -23,7 +23,9 @@ use crate::{Error, Timing, Transport};
 /// [`Instant`].
 pub const LONGEST_INTERVAL: Duration = Duration::from_secs(3600);
 
-/// A module and the DIDs to read from it on each poll, with one `22` request.
+/// A module and the DIDs to read from it on each poll, with one `22` request, or for a module with
+/// an extended address ([`UdsModule::address`]) as many as it takes to name at most 2 DIDs in
+/// each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DidPoll {
     /// The module the DIDs are read from.
@@ -34,10 +36,14 @@ pub struct DidPoll {
     /// come back as [`DidsData::unsplit`] (see [`crate::read_dids::read_dids`], whose rules a poll
     /// follows). At most [`crate::read_dids::MAX_DIDS`], none twice.
     ///
-    /// With 4 or more DIDs the request is over 7 bytes, which an [`crate::elm::Elm`] sends only
-    /// once an earlier request has shown that the adapter echoes each character. A poller that
-    /// also has PIDs sends those first; one with only DIDs must send something else first, or its
-    /// first poll fails with [`PollError::Transport`] and nothing written.
+    /// For a module with an extended address, a DID with no length also ends its request, so
+    /// every DID is split off.
+    ///
+    /// With 4 or more DIDs a plain module's request is over 7 bytes, which an
+    /// [`crate::elm::Elm`] sends only once an earlier request has shown that the adapter echoes
+    /// each character. A poller that also has PIDs sends those first; one with only DIDs must
+    /// send something else first, or its first poll fails with [`PollError::Transport`] and
+    /// nothing written.
     pub dids: Vec<(u16, Option<usize>)>,
 }
 
@@ -51,7 +57,8 @@ pub enum PollError {
     BitmapPid(u8),
     /// A PID is named twice, which would be read twice in a poll.
     DuplicatePid(u8),
-    /// Two [`DidPoll`]s share a module name or request ID, which the sample couldn't tell apart.
+    /// Two [`DidPoll`]s share a module name, or a request ID and extended address, which the
+    /// sample couldn't tell apart.
     DuplicateModule(String),
     /// A module's DID list is empty, too long or names a DID twice
     /// ([`ReadDidsError::NoDids`], [`ReadDidsError::TooMany`] or [`ReadDidsError::Duplicate`]).
@@ -138,7 +145,7 @@ pub struct Sample {
     pub out_of_step: bool,
 }
 
-/// One module's answer to a poll's `22` request.
+/// One module's answer to a poll's `22` requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DidSample {
     /// The module.
@@ -236,9 +243,29 @@ struct Listed {
 #[derive(Debug)]
 struct DidRequest {
     poll: DidPoll,
-    ids: Vec<u16>,
     lengths: BTreeMap<u16, usize>,
-    request: Approved,
+    // Each `22` request and the DIDs it names: one for a plain module.
+    parts: Vec<(Vec<u16>, Approved)>,
+}
+
+// The DIDs each request names. A module with an extended address takes at most two, as an ELM327
+// sends it one frame only (`elm`), and one of unknown length last, so that it can be split off.
+fn parts_of(ids: &[u16], lengths: &BTreeMap<u16, usize>, address: Option<u8>) -> Vec<Vec<u16>> {
+    if address.is_none() {
+        return vec![ids.to_vec()];
+    }
+    let mut parts = Vec::new();
+    let mut part = Vec::new();
+    for &id in ids {
+        part.push(id);
+        if part.len() == 2 || lengths.get(&id).is_none_or(|&length| length == 0) {
+            parts.push(std::mem::take(&mut part));
+        }
+    }
+    if !part.is_empty() {
+        parts.push(part);
+    }
+    parts
 }
 
 impl Poller {
@@ -265,7 +292,8 @@ impl Poller {
         for poll in dids {
             let taken = |other: &DidRequest| {
                 other.poll.module.name == poll.module.name
-                    || other.poll.module.request_id == poll.module.request_id
+                    || (other.poll.module.request_id, other.poll.module.address)
+                        == (poll.module.request_id, poll.module.address)
             };
             if modules.iter().any(taken) {
                 return Err(PollError::DuplicateModule(poll.module.name));
@@ -305,6 +333,16 @@ impl Poller {
         self.batches
             .iter()
             .map(|batch| batch.request.broadcast_request())
+    }
+
+    /// The `22` requests a poll sends a module after its first: a module with an extended address
+    /// can take several ([`DidPoll`]). A dry run, which gets no answer, sends only each module's
+    /// first. Nothing is sent here.
+    pub fn did_follow_ups(&self) -> impl Iterator<Item = &Approved> {
+        self.modules
+            .iter()
+            .flat_map(|module| module.parts.iter().skip(1))
+            .map(|(_, request)| request)
     }
 
     /// Reads every PID and DID once.
@@ -499,25 +537,26 @@ impl DidRequest {
             module: poll.module.name.clone(),
             error,
         })?;
-        let mut payload = vec![uds::READ_DATA_BY_IDENTIFIER];
-        payload.extend(ids.iter().flat_map(|id| id.to_be_bytes()));
-        let request = policy
-            .approve(
-                Protocol::Uds,
-                Target::physical(poll.module.request_id),
-                &payload,
-            )
-            .map_err(PollError::Rejected)?;
         let lengths = poll
             .dids
             .iter()
             .filter_map(|&(id, length)| Some((id, length?)))
             .collect();
+        let parts = parts_of(&ids, &lengths, poll.module.address)
+            .into_iter()
+            .map(|ids| {
+                let mut payload = vec![uds::READ_DATA_BY_IDENTIFIER];
+                payload.extend(ids.iter().flat_map(|id| id.to_be_bytes()));
+                let request = policy
+                    .approve(Protocol::Uds, poll.module.target(), &payload)
+                    .map_err(PollError::Rejected)?;
+                Ok((ids, request))
+            })
+            .collect::<Result<_, PollError>>()?;
         Ok(Self {
             poll,
-            ids,
             lengths,
-            request,
+            parts,
         })
     }
 
@@ -526,17 +565,54 @@ impl DidRequest {
         transport: &mut T,
         timing: Timing,
     ) -> Result<DidSample, PollError> {
-        let module = &self.poll.module;
-        let result = ask(
-            transport,
-            &self.request,
-            module.response_id,
-            timing,
-            |reply| split(reply, &self.ids, &|did| self.lengths.get(&did).copied()),
-        )?;
         Ok(DidSample {
-            module: module.clone(),
-            result,
+            module: self.poll.module.clone(),
+            result: self.read_parts(transport, timing)?,
+        })
+    }
+
+    // The parts' answers put together as one request's would read. A module refuses a request as
+    // out of range only when it supports none of its DIDs (ISO 14229-1), so such a part's DIDs
+    // are left out, unless that leaves nothing. Any other failure is the module's answer, and
+    // nothing more is asked: after silence a late refusal, which names no DID, could pass for the
+    // next part's.
+    fn read_parts<T: Transport + ?Sized>(
+        &self,
+        transport: &mut T,
+        timing: Timing,
+    ) -> Result<Result<DidsData, ReadError>, PollError> {
+        let mut found = DidsData {
+            split: Vec::new(),
+            left_out: Vec::new(),
+            unsplit: Vec::new(),
+        };
+        let mut refused = None;
+        for (ids, request) in &self.parts {
+            let answer = ask(
+                transport,
+                request,
+                self.poll.module.response_id,
+                timing,
+                |reply| split(reply, ids, &|did| self.lengths.get(&did).copied()),
+            )?;
+            match answer {
+                Ok(mut part) => {
+                    found.split.append(&mut part.split);
+                    found.left_out.append(&mut part.left_out);
+                    found.unsplit = part.unsplit;
+                }
+                Err(e @ ReadError::Reply(ReplyError::Negative(refusal)))
+                    if refusal.nrc == Nrc::RequestOutOfRange =>
+                {
+                    found.left_out.extend(ids);
+                    refused = Some(e);
+                }
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+        Ok(match refused {
+            Some(e) if found.split.is_empty() && found.unsplit.is_empty() => Err(e),
+            _ => Ok(found),
         })
     }
 }

@@ -67,6 +67,7 @@ fn gateway() -> UdsModule {
         name: "gateway".into(),
         request_id: 0x710,
         response_id: 0x77A,
+        address: None,
     }
 }
 

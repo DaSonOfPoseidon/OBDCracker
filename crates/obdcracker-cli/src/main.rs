@@ -29,7 +29,9 @@ use obdcracker_transport::discover::{self, DiscoverOptions};
 use obdcracker_transport::dtc::{self, DtcDetail, RecordData};
 use obdcracker_transport::elm::codec::parse_voltage;
 use obdcracker_transport::elm::{Elm, StnSegmenting};
-use obdcracker_transport::fingerprint::{self, DidValue, Fingerprint, ReadError, UdsModule};
+use obdcracker_transport::fingerprint::{
+    self, DidValue, Fingerprint, ReadError, UdsModule, id_label,
+};
 use obdcracker_transport::gateway::{self, Compared, GatewayTables, ListedAs, Tried};
 use obdcracker_transport::gsusb::{self, BitrateCheck, BitrateSource, ConnectError, GsUsb};
 use obdcracker_transport::link::{self, FindAdapterError, Link, SerialLink, TcpLink};
@@ -1318,8 +1320,8 @@ fn fingerprint_modules(cli: &Cli) -> Result<Vec<UdsModule>, String> {
             absent.push(wanted);
             continue;
         };
-        // The CLI doesn't read sub-addressed modules (#112) or other protocols yet.
-        if module.protocol != Protocol::Uds || module.extended_address.is_some() {
+        // The CLI doesn't read other protocols yet.
+        if module.protocol != Protocol::Uds {
             return Err(format!(
                 "profile {name}'s {wanted} module isn't plain UDS, which fingerprint needs"
             ));
@@ -1328,6 +1330,7 @@ fn fingerprint_modules(cli: &Cli) -> Result<Vec<UdsModule>, String> {
             name: module.name.clone(),
             request_id: module.request_id,
             response_id: module.response_id,
+            address: module.extended_address,
         });
     }
     if modules.is_empty() {
@@ -1403,7 +1406,8 @@ fn print_fingerprint(found: &Fingerprint) {
         }
     }
     for module in &found.modules {
-        print_dids(module.response_id, &module.name, &module.dids);
+        let id = id_label(module.response_id, module.address);
+        print_dids(&id, &module.name, &module.dids);
     }
 }
 
@@ -1442,13 +1446,14 @@ fn profile_module(cli: &Cli, name: &str, command: &str) -> Result<(UdsModule, Po
         .profile
         .module(name)
         .ok_or_else(|| format!("profile {} has no module named {name:?}", chosen.name))?;
-    if module.protocol != Protocol::Uds || module.extended_address.is_some() {
+    if module.protocol != Protocol::Uds {
         return Err(format!("{name} isn't plain UDS, which {command} needs"));
     }
     let module = UdsModule {
         name: module.name.clone(),
         request_id: module.request_id,
         response_id: module.response_id,
+        address: module.extended_address,
     };
     Ok((module, policy(cli)?))
 }
@@ -1574,7 +1579,8 @@ fn run_dtc<T: Transport>(
             .and_then(|profile| profile.module(name))
             .and_then(|listed| listed.dtc_text(code));
         let label = dtc_label(&code.to_string(), text);
-        for line in dtc_detail_lines(module.response_id, &module.name, &label, &found, profile) {
+        let id = id_label(module.response_id, module.address);
+        for line in dtc_detail_lines(&id, &module.name, &label, &found, profile) {
             println!("{line}");
         }
     }
@@ -1595,7 +1601,7 @@ fn run_dtc<T: Transport>(
 // What was read for one DTC: its snapshots, then its extended data and the fields the profile
 // splits it into. `label` is the DTC as `dtc_label` prints it.
 fn dtc_detail_lines(
-    id: u32,
+    id: &str,
     name: &str,
     label: &str,
     found: &DtcDetail,
@@ -1603,21 +1609,21 @@ fn dtc_detail_lines(
 ) -> Vec<String> {
     let line = |what: &str, value: &Result<RecordData, ReadError>| match value {
         Ok(data) if data.records.is_empty() => format!(
-            "{id:03X} {name} DTC {label} {what}: none (status {:02X}, {})",
+            "{id} {name} DTC {label} {what}: none (status {:02X}, {})",
             data.status.0, data.status
         ),
         Ok(data) => format!(
-            "{id:03X} {name} DTC {label} {what}: [{}] (status {:02X}, {})",
+            "{id} {name} DTC {label} {what}: [{}] (status {:02X}, {})",
             hex(&data.records),
             data.status.0,
             data.status
         ),
-        Err(e) => format!("{id:03X} {name} DTC {label} {what} ({e})"),
+        Err(e) => format!("{id} {name} DTC {label} {what} ({e})"),
     };
     let extended = match &found.extended_data {
         Some(value) => line("extended data", value),
         None => format!(
-            "{id:03X} {name} DTC {label} extended data not read: the snapshot read {}",
+            "{id} {name} DTC {label} extended data not read: the snapshot read {}",
             if found.out_of_step {
                 "went unanswered"
             } else {
@@ -1635,7 +1641,7 @@ fn dtc_detail_lines(
                 .map(|(field, value)| format!("{field} {}", extended_field(value)))
                 .collect();
             lines.push(format!(
-                "{id:03X} {name} DTC {label} extended data {:02X}: {}",
+                "{id} {name} DTC {label} extended data {:02X}: {}",
                 record.number,
                 fields.join(", ")
             ));
@@ -1643,7 +1649,7 @@ fn dtc_detail_lines(
         // With no record split, the line above has these bytes already.
         if !split.records.is_empty() && !split.unsplit.is_empty() {
             lines.push(format!(
-                "{id:03X} {name} DTC {label} extended data not split: [{}]",
+                "{id} {name} DTC {label} extended data not split: [{}]",
                 hex(split.unsplit)
             ));
         }
@@ -1668,6 +1674,8 @@ fn extended_field(value: &FieldValue<'_>) -> String {
 
 // The most DIDs a `22` read can name and still fit one CAN frame: 1 + 2 * 3 = 7 bytes.
 const SINGLE_FRAME_DIDS: usize = 3;
+// And for a module with an extended address, whose byte leaves 6.
+const EXTENDED_FRAME_DIDS: usize = 2;
 
 // Four hex digits: `F18` could be 0F18 or F180, and a DID read of the wrong one is still a read.
 fn parse_did(text: &str) -> Result<u16, String> {
@@ -1781,8 +1789,11 @@ fn run_read_dids<T: Transport>(
             .find(|&&(known, _)| known == did)
             .map(|&(_, length)| length)
     };
+    // An ELM327 refuses a request this long to a module with an extended address, so there is
+    // nothing to warm it up for.
     if elm
         && dids.len() > SINGLE_FRAME_DIDS
+        && module.address.is_none()
         && !cli.dry_run
         && let Err(code) = elm_warm_up(transport, &policy, &module, dids, length_of, timing)
     {
@@ -1798,7 +1809,12 @@ fn run_read_dids<T: Transport>(
     if cli.dry_run {
         println!("dry run: nothing was sent");
         // A dry run has no backend, so it can't say which one a live read would use.
-        if dids.len() > SINGLE_FRAME_DIDS {
+        if module.address.is_some() && dids.len() > EXTENDED_FRAME_DIDS {
+            println!(
+                "a live read sends the request once; an ELM327 refuses one this long to a module \
+                 with an extended address (over 6 bytes)"
+            );
+        } else if module.address.is_none() && dids.len() > SINGLE_FRAME_DIDS {
             println!(
                 "through an ELM327 a live read first sends a one-DID read of {:04X}, then the \
                  request once; other adapters send the request once",
@@ -1808,13 +1824,14 @@ fn run_read_dids<T: Transport>(
             println!("a live read sends the request once");
         }
         println!(
-            "the request goes to {} ({:03X}), and the reply is checked to hold the DIDs in order \
+            "the request goes to {} ({}), and the reply is checked to hold the DIDs in order \
              (a module may leave some out), with its length where the profile gives one",
-            module.name, module.request_id
+            module.name,
+            id_label(module.request_id, module.address)
         );
         return ExitCode::SUCCESS;
     }
-    let (id, module_name) = (module.response_id, &module.name);
+    let (id, module_name) = (id_label(module.response_id, module.address), &module.name);
     if cli.json {
         let report = json::ReadDidsReport {
             module: module.clone(),
@@ -1829,13 +1846,13 @@ fn run_read_dids<T: Transport>(
         Ok(found) => {
             if !cli.json {
                 let formats = module_did_formats(cli, name);
-                print_dids_data(id, module_name, dids, &formats, &found);
+                print_dids_data(&id, module_name, dids, &formats, &found);
             }
             ExitCode::SUCCESS
         }
         Err(e) => {
             if !cli.json {
-                println!("{id:03X} {module_name} {} ({e})", did_list(dids));
+                println!("{id} {module_name} {} ({e})", did_list(dids));
             }
             if e == ReadError::NoReply {
                 eprintln!("{module_name} answered nothing: check the ignition and the adapter");
@@ -1855,7 +1872,7 @@ fn did_list(dids: &[u16]) -> String {
 // Each DID in request order: its value, shown as `scan` shows it, if it could be split, or that the reply left it
 // out. Then the DIDs the bytes of the rest hold, as the module sent them.
 fn print_dids_data(
-    id: u32,
+    id: &str,
     name: &str,
     dids: &[u16],
     formats: &[(u16, DidFormat)],
@@ -1866,16 +1883,16 @@ fn print_dids_data(
         if let Some((_, data)) = found.split.iter().find(|(split, _)| *split == did) {
             let profile = formats.iter().find(|(f, _)| *f == did).map(|&(_, f)| f);
             let value = DidValue::from_data_as(did, DidFormat::of(did, profile), data);
-            println!("{id:03X} {name} {did:04X} {}", did_value(&value));
+            println!("{id} {name} {did:04X} {}", did_value(&value));
         } else if found.left_out.contains(&did) {
-            println!("{id:03X} {name} {did:04X} (not in the reply)");
+            println!("{id} {name} {did:04X} (not in the reply)");
         } else {
             unsplit.push(did);
         }
     }
     if !found.unsplit.is_empty() {
         println!(
-            "{id:03X} {name} {} not split, as the profile gives no length for the first [{}]",
+            "{id} {name} {} not split, as the profile gives no length for the first [{}]",
             did_list(&unsplit),
             hex(&found.unsplit)
         );
@@ -1906,9 +1923,9 @@ fn run_sweep<T: Transport>(
         None => ("about", 50),
     };
     eprintln!(
-        "sweep: {count} reads of {} ({:03X}), {most} {} min",
+        "sweep: {count} reads of {} ({}), {most} {} min",
         module.name,
-        module.request_id,
+        id_label(module.request_id, module.address),
         count.saturating_mul(each).div_ceil(60_000)
     );
     let progress = |did: u16| {
@@ -2016,15 +2033,11 @@ fn print_sweep(
 }
 
 fn print_sweep_found(module: &UdsModule, found: &sweep::Sweep) {
+    let id = id_label(module.response_id, module.address);
     for (did, value) in &found.found {
         match value {
-            Ok(data) => println!(
-                "{:03X} {} {did:04X} [{}]",
-                module.response_id,
-                module.name,
-                hex(data)
-            ),
-            Err(e) => println!("{:03X} {} {did:04X} ({e})", module.response_id, module.name),
+            Ok(data) => println!("{id} {} {did:04X} [{}]", module.name, hex(data)),
+            Err(e) => println!("{id} {} {did:04X} ({e})", module.name),
         }
     }
     let unanswered = found.found.len() - found.answered();
@@ -2051,11 +2064,11 @@ fn did_value(value: &DidValue) -> String {
     }
 }
 
-fn print_dids(id: u32, name: &str, dids: &[(u16, Result<DidValue, ReadError>)]) {
+fn print_dids(id: &str, name: &str, dids: &[(u16, Result<DidValue, ReadError>)]) {
     for (did, value) in dids {
         match value {
-            Ok(value) => println!("{id:03X} {name} {did:04X} {}", did_value(value)),
-            Err(e) => println!("{id:03X} {name} {did:04X} ({e})"),
+            Ok(value) => println!("{id} {name} {did:04X} {}", did_value(value)),
+            Err(e) => println!("{id} {name} {did:04X} ({e})"),
         }
     }
 }
@@ -2072,8 +2085,8 @@ fn scan_modules(cli: &Cli) -> Vec<ScanModule> {
     };
     let mut modules = Vec::with_capacity(profile.modules.len());
     for module in &profile.modules {
-        // The CLI doesn't read sub-addressed modules (#112) or other protocols yet.
-        if module.protocol != Protocol::Uds || module.extended_address.is_some() {
+        // The CLI doesn't read other protocols yet.
+        if module.protocol != Protocol::Uds {
             eprintln!(
                 "skipping {}: it isn't plain UDS, which scan needs",
                 module.name
@@ -2085,6 +2098,7 @@ fn scan_modules(cli: &Cli) -> Vec<ScanModule> {
                 name: module.name.clone(),
                 request_id: module.request_id,
                 response_id: module.response_id,
+                address: module.extended_address,
             },
             extra_dids: module
                 .dids
@@ -2296,9 +2310,20 @@ fn print_scan_dry_run(cli: &Cli, reads: ScanReads) {
          <PID> 00 for each PID it lists; and 06 00, 06 20, ... while an ECU says the next bitmap \
          is supported (mode 06 bitmaps only, no test results)"
     );
+    let extended = profile_of(cli).is_some_and(|profile| {
+        profile
+            .modules
+            .iter()
+            .any(|m| m.protocol == Protocol::Uds && m.extended_address.is_some())
+    });
     println!(
-        "and, to each module: 22 reads of its DIDs (up to three to a request), then 19 01 AF and \
-         19 02 AF (its DTCs with a fault bit set)"
+        "and, to each module: 22 reads of its DIDs (up to three to a request{}), then 19 01 AF \
+         and 19 02 AF (its DTCs with a fault bit set)",
+        if extended {
+            ", two to a module with an extended address"
+        } else {
+            ""
+        }
     );
     if reads.dtc_detail {
         // The DTCs come from the module's answer, which a dry run doesn't get.
@@ -2381,6 +2406,7 @@ fn show_gateway_list<T: Transport>(
         name: module.name.clone(),
         request_id: module.request_id,
         response_id: module.response_id,
+        address: module.extended_address,
     };
     let tables = GatewayTables {
         addresses: list.addresses,
@@ -3011,7 +3037,7 @@ fn discover_29_bit_modules<T: Transport>(
         .map(|scanned| ModuleIds {
             request: scanned.module.request_id,
             reply: scanned.module.response_id,
-            address: None,
+            address: scanned.module.address,
         })
         .collect();
     ids.extend(found.iter().map(module_ids));
@@ -3091,10 +3117,9 @@ fn discover_pass<T: Transport>(
         _ => pass.name.to_owned(),
     };
     for module in &found {
-        let listed = profile
-            .modules
-            .iter()
-            .find(|listed| listed.request_id == module.request_id);
+        let listed = profile.modules.iter().find(|listed| {
+            listed.request_id == module.request_id && listed.extended_address.is_none()
+        });
         let known = listed.map_or_else(
             || " (not in profile)".to_owned(),
             |listed| format!(" (profile: {})", listed.name),
@@ -3134,16 +3159,16 @@ fn unlisted(profile: &Profile, found: &[discover::Found]) -> Vec<ScanModule> {
     found
         .iter()
         .filter(|module| {
-            !profile
-                .modules
-                .iter()
-                .any(|listed| listed.request_id == module.request_id)
+            !profile.modules.iter().any(|listed| {
+                listed.request_id == module.request_id && listed.extended_address.is_none()
+            })
         })
         .map(|module| ScanModule {
             module: UdsModule {
                 name: format!("module-{:03X}", module.request_id),
                 request_id: module.request_id,
                 response_id: module.response_id,
+                address: None,
             },
             extra_dids: Vec::new(),
         })
@@ -3203,13 +3228,13 @@ fn print_scan(found: &Scan, profile: Option<&Profile>) {
         }
     }
     for module in &found.modules {
-        let (id, name) = (module.response_id, &module.name);
-        print_dids(id, name, &module.dids);
+        let (id, name) = (id_label(module.response_id, module.address), &module.name);
+        print_dids(&id, name, &module.dids);
         let format = match &module.dtc_count {
             Ok(count) => {
                 // The module's own count, which may ignore the mask; the list below is filtered.
                 println!(
-                    "{id:03X} {name} DTC format {:02X}, the module counts {} for mask {:02X}",
+                    "{id} {name} DTC format {:02X}, the module counts {} for mask {:02X}",
                     count.format.code(),
                     count.count,
                     obdcracker_transport::scan::FAULT_MASK
@@ -3217,7 +3242,7 @@ fn print_scan(found: &Scan, profile: Option<&Profile>) {
                 Some(count.format)
             }
             Err(e) => {
-                println!("{id:03X} {name} DTC count ({e})");
+                println!("{id} {name} DTC count ({e})");
                 None
             }
         };
@@ -3239,16 +3264,18 @@ fn dtc_lines(
     format: Option<uds::DtcFormat>,
     profile: Option<&Profile>,
 ) -> Vec<String> {
-    let (id, name) = (module.response_id, &module.name);
+    let (id, name) = (id_label(module.response_id, module.address), &module.name);
     // The profile's names only for the module it lists: a discovered module's name could be
     // anything.
     let names = profile
         .and_then(|profile| profile.module(name))
-        .filter(|listed| listed.response_id == id);
+        .filter(|listed| {
+            (listed.response_id, listed.extended_address) == (module.response_id, module.address)
+        });
     let dtcs = match &module.dtcs {
-        Ok(dtcs) if dtcs.is_empty() => return vec![format!("{id:03X} {name} DTCs (no faults)")],
+        Ok(dtcs) if dtcs.is_empty() => return vec![format!("{id} {name} DTCs (no faults)")],
         Ok(dtcs) => dtcs,
-        Err(e) => return vec![format!("{id:03X} {name} DTCs ({e})")],
+        Err(e) => return vec![format!("{id} {name} DTCs ({e})")],
     };
     let mut lines = Vec::new();
     let mut shown = BTreeSet::new();
@@ -3259,7 +3286,7 @@ fn dtc_lines(
             .map_or_else(|| record.dtc.to_string(), |dtc| dtc.to_string());
         let text = names.and_then(|listed| listed.dtc_text(record.dtc));
         lines.push(format!(
-            "{id:03X} {name} DTC {} {} (status {:02X})",
+            "{id} {name} DTC {} {} (status {:02X})",
             dtc_label(&code, text),
             record.status,
             record.status.0
@@ -3272,7 +3299,13 @@ fn dtc_lines(
             .find(|reading| reading.dtc == record.dtc);
         if let Some(reading) = reading.filter(|_| shown.insert(record.dtc)) {
             let label = dtc_label(&record.dtc.to_string(), text);
-            lines.extend(dtc_detail_lines(id, name, &label, &reading.detail, profile));
+            lines.extend(dtc_detail_lines(
+                &id,
+                name,
+                &label,
+                &reading.detail,
+                profile,
+            ));
         }
     }
     if let Some(details) = &module.dtc_details {
@@ -3285,7 +3318,7 @@ fn dtc_lines(
                 _ => "the reads stopped",
             };
             lines.push(format!(
-                "{id:03X} {name} DTC detail not read for {unread} more: {why}"
+                "{id} {name} DTC detail not read for {unread} more: {why}"
             ));
         }
     }
@@ -3347,6 +3380,7 @@ mod tests {
         ModuleScan {
             name: "gateway".to_owned(),
             response_id: 0x77A,
+            address: None,
             dids: vec![],
             dtc_count: Err(ReadError::NoReply),
             dtcs: Ok(vec![record(0x00_16A0, 0x01), record(0x02_9900, 0x08)]),
@@ -3452,7 +3486,7 @@ mod tests {
                 status: DtcStatus(0x01),
                 records: records.to_vec(),
             }));
-            let lines = dtc_detail_lines(0x77A, "gateway", "0016A0", &found, Some(&profile));
+            let lines = dtc_detail_lines("77A", "gateway", "0016A0", &found, Some(&profile));
             lines[2..].to_vec()
         };
         let whole = [0x01, 0x05, 0x00, 0x0A, 0x0D, 0x0A, 0x61, 0xC8];

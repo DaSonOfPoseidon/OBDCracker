@@ -22,7 +22,7 @@ pub const IDENTIFICATION_DIDS: [u16; 5] = [
     did::ODX_FILE,
 ];
 
-/// A module to identify over UDS, by its CAN IDs.
+/// A module to read over UDS, by its CAN IDs and, behind a shared ID, its extended address.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UdsModule {
@@ -34,6 +34,27 @@ pub struct UdsModule {
     /// The CAN ID it answers on.
     #[cfg_attr(feature = "serde", serde(with = "crate::json::can_id"))]
     pub response_id: u32,
+    /// Its ISO-TP extended address, if it shares its IDs with other modules
+    /// ([`Target::PhysicalExtended`]).
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::json::optional_byte"
+        )
+    )]
+    pub address: Option<u8>,
+}
+
+/// A module's CAN ID as results show it: `7E8`, or with the extended address of a module behind a
+/// shared ID, `758/2A`.
+#[must_use]
+pub fn id_label(id: u32, address: Option<u8>) -> String {
+    address.map_or_else(
+        || format!("{id:03X}"),
+        |address| format!("{id:03X}/{address:02X}"),
+    )
 }
 
 impl Fingerprint {
@@ -52,6 +73,16 @@ impl Fingerprint {
 }
 
 impl UdsModule {
+    /// Where requests to the module go: [`Target::physical_extended`] if it has an extended
+    /// address, else [`Target::physical`].
+    #[must_use]
+    pub fn target(&self) -> Target {
+        self.address.map_or_else(
+            || Target::physical(self.request_id),
+            |address| Target::physical_extended(self.request_id, address),
+        )
+    }
+
     /// The engine ECU at its OBD-II address (request 0x7E0, reply 0x7E8, ISO 15765-4).
     #[must_use]
     pub fn obd_engine() -> Self {
@@ -59,6 +90,7 @@ impl UdsModule {
             name: "engine".to_owned(),
             request_id: 0x7E0,
             response_id: 0x7E8,
+            address: None,
         }
     }
 
@@ -69,6 +101,7 @@ impl UdsModule {
             name: "transmission".to_owned(),
             request_id: 0x7E1,
             response_id: 0x7E9,
+            address: None,
         }
     }
 }
@@ -110,6 +143,16 @@ pub struct Identification {
     /// The CAN ID it answers on.
     #[cfg_attr(feature = "serde", serde(with = "crate::json::can_id"))]
     pub response_id: u32,
+    /// Its extended address, from [`UdsModule::address`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::json::optional_byte"
+        )
+    )]
+    pub address: Option<u8>,
     /// Each of [`IDENTIFICATION_DIDS`] and its value.
     #[cfg_attr(feature = "serde", serde(with = "crate::json::did_outcomes"))]
     pub dids: Vec<(u16, Result<DidValue, ReadError>)>,
@@ -304,12 +347,7 @@ pub fn fingerprint<T: Transport + ?Sized>(
         .map(|module| {
             IDENTIFICATION_DIDS
                 .iter()
-                .map(|&did| {
-                    Ok((
-                        did,
-                        approve(Target::physical(module.request_id), &uds::read_did(did))?,
-                    ))
-                })
+                .map(|&did| Ok((did, approve(module.target(), &uds::read_did(did))?)))
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -365,6 +403,7 @@ pub fn fingerprint<T: Transport + ?Sized>(
         identified.push(Identification {
             name: module.name.clone(),
             response_id: module.response_id,
+            address: module.address,
             dids,
         });
     }

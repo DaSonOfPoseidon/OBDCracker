@@ -1906,6 +1906,11 @@ impl Link for FakeLink {
             self.elm.poll();
         }
         let bytes = self.elm.read(self.chunk.min(buf.len()));
+        if bytes.is_empty() {
+            // A silent port blocks. Returning at once would have the driver spin to its deadline,
+            // and many tests at once starve one another past theirs.
+            std::thread::sleep(timeout.min(Duration::from_millis(1)));
+        }
         buf[..bytes.len()].copy_from_slice(&bytes);
         Ok(bytes.len())
     }

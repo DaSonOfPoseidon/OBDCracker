@@ -211,6 +211,20 @@ dry run: the car's VIN wasn't compared with the a7 profile
 ...
 ```
 
+## Modules behind an extended address
+
+Some cars put several modules on one pair of CAN IDs and tell them apart by an extended-address byte, as Toyota does on
+0x750. A profile lists each with its [`extended_address`](profiles.md), and `scan`, `fingerprint`, `dtc`, `read-dids`,
+`sweep` and `live` read it like any other module. Text shows it as its reply ID and address (`758/2A`), and `--json`
+documents give it an [`address`](json.md#field-forms) field.
+
+Through an ELM327, a request to such a module is at most 6 bytes ([why](elm327.md#sub-addressed-modules); no real
+adapter or car has confirmed it). `scan` and `live` split their own DID reads into two DIDs a request. `read-dids` sends
+the one request you ask for, so it takes 2 DIDs there: a longer read is refused before anything is written, with status
+1. The other backends send it in segments.
+
+Discovery doesn't look for modules behind an extended address: only the profile's are read.
+
 ## `fingerprint`
 
 ```sh
@@ -240,8 +254,9 @@ ECU in turn rather than by broadcast; [details](scanning.md#module-discovery)), 
 supported mode 06 monitor IDs. From each plain-UDS module
 in the profile it reads the standard identification DIDs plus the profile's own DIDs, and its DTCs (`19 01 AF`,
 `19 02 AF`). It lists only DTCs that are failed, pending, confirmed or failed since the last clear, not the module's
-untested codes. DIDs whose length the profile gives are read three to a request; any a reply leaves out or doesn't fit
-are read again one at a time, and must then be exactly that length.
+untested codes. DIDs whose length the profile gives are read three to a request (two for a module [behind an extended
+address](#modules-behind-an-extended-address)); any a reply leaves out or doesn't fit are read again one at a time, and
+must then be exactly that length.
 
 ### `--dtc-detail`
 
@@ -362,7 +377,8 @@ obdcracker --profile a7 scan --discover --patient-ids 71D,755  # and ask these a
 After the first pass, asks each listed request ID that didn't answer again, waiting up to 5 s for each (about 1 s on
 a plain ELM327), for a module that answers slowly. The A7 gateway's tables list 71D and 755 as request IDs (#169).
 Each ID is three hex digits and must be one the first pass asks, listed once; anything else is refused before anything
-is sent. With `--wide`, the recheck before the wide pass skips the IDs already asked here.
+is sent. That includes an ID that modules [behind an extended address](#modules-behind-an-extended-address) use, such as
+750: the first pass doesn't ask it. With `--wide`, the recheck before the wide pass skips the IDs already asked here.
 
 ### `--discover --wide`
 
@@ -497,7 +513,8 @@ request as it does any other, the profile can only narrow it, and nothing is sen
 Through an ELM327 (`--serial` or `--tcp`), a read of 4 or more DIDs first sends a read of the first DID alone, since the
 adapter sends a request over 7 bytes in segments only once an earlier request has shown that it echoes each character.
 If the module doesn't answer that read, the long request isn't sent. Every other backend (`--gsusb`, `--socketcan`,
-`--sim`) sends the one request. `--dry-run` has no backend, so it says both.
+`--sim`) sends the one request. `--dry-run` has no backend, so it says both. A module [behind an extended
+address](#modules-behind-an-extended-address) gets no first read, and through an ELM327 takes at most 2 DIDs.
 
 A module leaves out of its reply the DIDs it doesn't support (ISO 14229-1; it refuses with `7F 22 31` only when it has
 none of them), so the reply may hold fewer DIDs than were asked for, still in the order asked. Each DID it left out is
@@ -583,6 +600,11 @@ and `reset` brings it back. Notes and warnings go to stderr.
   module's first DID alone, as `read-dids` does, since a plain ELM327 sends a long request only once an earlier one has
   shown that it echoes each character. If that read gets no answer, the command stops (status 1) before the long request. A
   poll with PIDs sends the supported-PID bitmaps first, so it needs no such read.
+- **A module [behind an extended address](#modules-behind-an-extended-address)** is asked for two DIDs a request, one
+  request after another, and needs no first read. A DID the profile gives no length for ends its request, so none of
+  its DIDs is shown `not split`. A request refused as out of range (`7F 22 31`) leaves its DIDs `(not in the reply)`, unless every
+  request of the module is refused so; any other failure is one line for the module, and the rest of its requests
+  aren't sent.
 
 **It stops, with status 1, when the battery drops.** A `live` run with no `--duration`, or one over 5 minutes, is a [long
 command](#battery-voltage): it is refused on a battery under 11.8 V, and the voltage is read again every 50 polls or 30
@@ -601,7 +623,8 @@ JSON document.
 
 **`--dry-run`** polls once through the dry run: it prints the frames of the bitmap request (`01 00`) and of each module's DID
 request, then the PID requests a poll sends once the bitmaps are read (up to six known PIDs a request, any other PID
-alone), and says what the rest of a live run does. It takes no `--csv`, since nothing is written.
+alone), then the further DID requests of a module [behind an extended address](#modules-behind-an-extended-address), and
+says what the rest of a live run does. It takes no `--csv`, since nothing is written.
 
 ### The CSV
 
@@ -617,7 +640,7 @@ elapsed_ms,ecu,pid_or_did,value,unit
 
 One row for each value of each sample, in the long form that is easy to diff and to plot. `elapsed_ms` is the time from the
 start of the command to the start of the sample's poll, the same for every row of a sample. `ecu` is the reply CAN ID as
-three hex digits (a DID's is its module's). `pid_or_did` is two hex digits for a PID and four for a DID. `value` is a
+three hex digits (a DID's is its module's, with `/` and the address for a module behind an extended address: `758/2A`). `pid_or_did` is two hex digits for a PID and four for a DID. `value` is a
 number for a PID the library decodes, written as it is, and everything else (a PID it doesn't decode, as `[bytes]`; a
 DID, as text or `[bytes]`) is text. A DID's text is quoted inside the field, as in the table (`"""4G0927158Q"""` once the
 field is quoted), so the text `[FF]` and the byte FF differ. `unit` is the PID's unit, or empty. **Every field that isn't a
@@ -711,14 +734,15 @@ A DID's, CALID's or ECU name's text is in double quotes (`\"` and `\\` for those
   changed status (`scan`). Part and software numbers are DIDs, so they show here. The live values of mode 01 PIDs, a DTC
   count, a freeze frame and the mode 06 monitor IDs aren't compared, since they change on every run. A scan from before
   these reads (JSON schema 1) compares with a newer one without reporting them as changes.
-- **Matching:** ECUs by their reply CAN ID, and modules by name and reply CAN ID together, so a module that answers on
-  another ID is one removed and one added. An ECU or module in only one document is one line; what it holds isn't listed.
+- **Matching:** ECUs by their reply CAN ID, and modules by name, reply CAN ID and [extended
+  address](#modules-behind-an-extended-address) together, so a module that answers on another ID or address is one removed
+  and one added. An ECU or module in only one document is one line; what it holds isn't listed.
 - **A list that failed:** if a list (calibration IDs, DTCs, ...) couldn't be read in one document and was in the other, the
   line says it can't be compared (`engine DTCs can't be compared: old read, new no reply`) instead of listing every entry
   as new or cleared.
-- **Order:** the same whatever order the documents list things in: ECUs by CAN ID, then modules by name and CAN ID, and within
-  each by DID or DTC. A file that lists the same ECU, module, DID, DTC or PID twice (a hand-edited one) is an error that names
-  the file and the entry (status 2): which entry is the car's can't be told, so nothing is compared.
+- **Order:** the same whatever order the documents list things in: ECUs by CAN ID, then modules by name, CAN ID and address,
+  and within each by DID or DTC. A file that lists the same ECU, module, DID, DTC or PID twice (a hand-edited one) is an
+  error that names the file and the entry (status 2): which entry is the car's can't be told, so nothing is compared.
 - **VINs:** a VIN is shown only when it changed (`vin`: `7E8 VIN <old> → <new>`; `scan`: the F190 line). An ECU that only one
   `vin` document has is `7E8 ECU added` or `removed`, without its VIN.
 - **`sweep`:** both documents must be of the same module. A sweep that stopped early (the battery guard, a silent module)

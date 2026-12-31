@@ -562,6 +562,10 @@ Each entry names the class, what to check, and where it bit us.
   `10 03` that got no plain refusal, but the sweep note said "a request timed out", so the second case was reported
   as a timeout (#203, gate). When a message names a cause, grep for every place that sets the flag it
   reports, and name the cause in terms that cover all of them.
+- **A new part of a key leaves the old key in prose.** Modules gained an extended address as part of their identity,
+  but `docs/usage.md`, `docs/library.md` and the module doc of `diff.rs` still listed the old parts, "by name and reply
+  CAN ID" (gate, #112). When a field joins what tells two things apart, grep `docs/` and the comments for the other
+  parts of the key ("match", "by name", "order", "twice") and add it to each claim.
 
 ## Tests
 

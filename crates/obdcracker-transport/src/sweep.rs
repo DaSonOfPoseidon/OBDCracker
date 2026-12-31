@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use obdcracker_core::response::{Error as ReplyError, Nrc};
 use obdcracker_core::uds::{self, DiagnosticSession};
-use obdcracker_safety::{Policy, Protocol, Target};
+use obdcracker_safety::{Policy, Protocol};
 
 use crate::fingerprint::{FingerprintError, ReadError, UdsModule};
 use crate::scan::{Ask, Direct, session_error};
@@ -164,7 +164,7 @@ pub fn sweep_dids_reporting<T: Transport + ?Sized>(
     options: &SweepOptions,
     progress: impl FnMut(u16),
 ) -> Result<Sweep, FingerprintError> {
-    let target = Target::physical(module.request_id);
+    let target = module.target();
     let approve = |payload: &[u8]| {
         policy
             .approve(Protocol::Uds, target, payload)
@@ -226,7 +226,7 @@ fn sweep_approved<T: Transport + ?Sized>(
     options: &SweepOptions,
     mut progress: impl FnMut(u16),
 ) -> Sweep {
-    let target = Target::physical(module.request_id);
+    let target = module.target();
     let (first, last) = (requests[0].0, requests[requests.len() - 1].0);
     if let Some(s3) = options.extended {
         let mut session = match ExtendedSession::enter(transport, policy, target, timing, s3) {

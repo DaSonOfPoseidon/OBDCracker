@@ -238,6 +238,7 @@ mod building {
             name: "engine".to_owned(),
             request_id: 0x7E0,
             response_id: 0x7E8,
+            address: None,
         }
     }
 
@@ -246,6 +247,7 @@ mod building {
             name: "gateway".to_owned(),
             request_id: 0x710,
             response_id: 0x77A,
+            address: None,
         }
     }
 
@@ -777,6 +779,7 @@ mod an_ecu_asked_alone {
                 name: "engine".to_owned(),
                 request_id: 0x7E0,
                 response_id: 0x7E8,
+                address: None,
             },
             dids: vec![(0xF190, None)],
         }];
@@ -839,6 +842,7 @@ mod the_bitmaps {
                 name: "engine".to_owned(),
                 request_id: 0x7E0,
                 response_id: 0x7E8,
+                address: None,
             },
             dids: vec![(0xF190, None)],
         }];
@@ -987,6 +991,7 @@ mod out_of_step {
                     name: "instruments".to_owned(),
                     request_id: 0x714,
                     response_id: 0x77E,
+                    address: None,
                 },
                 dids: vec![(0xF190, None)],
             }]
@@ -1020,6 +1025,7 @@ mod dids {
             name: "gateway".to_owned(),
             request_id: 0x710,
             response_id: GATEWAY,
+            address: None,
         }
     }
 
@@ -1028,6 +1034,7 @@ mod dids {
             name: "instruments".to_owned(),
             request_id: 0x714,
             response_id: 0x77E,
+            address: None,
         }
     }
 
