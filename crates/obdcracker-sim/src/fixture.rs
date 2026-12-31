@@ -1,4 +1,5 @@
-//! The fixture file format: what each simulated module answers. Addresses come from the profile.
+//! The fixture file format: what each simulated module answers. Addresses come from the profile,
+//! except an `[[obd_ecu]]`'s.
 //! See [`docs/fixtures.md`](https://github.com/DaSonOfPoseidon/OBDCracker/blob/main/docs/fixtures.md).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -14,6 +15,15 @@ use crate::ecu::{Did, FreezeFrame, Obd, RawReply};
 pub(crate) struct FixtureFile {
     #[serde(rename = "ecu", default)]
     pub(crate) ecus: Vec<EcuFixture>,
+    #[serde(rename = "obd_ecu", default)]
+    pub(crate) obd_ecus: Vec<ObdEcuFixture>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ObdEcuFixture {
+    pub(crate) request_id: u32,
+    obd: ObdFixture,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,6 +73,19 @@ pub(crate) struct DtcService {
     pub(crate) reports: Vec<u8>,
     pub(crate) dtcs: Vec<(u32, u8)>,
     pub(crate) pending: u8,
+}
+
+impl DtcService {
+    // For an ECU without ReadDTCInformation.
+    pub(crate) fn none() -> Self {
+        Self {
+            format: 0x01,
+            availability: 0,
+            reports: Vec::new(),
+            dtcs: Vec::new(),
+            pending: 0,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -404,6 +427,12 @@ impl RawFixture {
             reply,
             pending: self.pending,
         })
+    }
+}
+
+impl ObdEcuFixture {
+    pub(crate) fn obd(&self) -> Result<Obd, FixtureError> {
+        self.obd.build()
     }
 }
 

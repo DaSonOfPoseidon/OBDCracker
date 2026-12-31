@@ -84,6 +84,8 @@ pub struct Ecu {
     pub(crate) response_id: u32,
     pub(crate) address: Option<u8>,
     pub(crate) obd: Option<Obd>,
+    // Whether it says nothing to anything but the OBD-II modes.
+    pub(crate) obd_only: bool,
     pub(crate) dids: Vec<Did>,
     pub(crate) dtc: DtcService,
     pub(crate) raw: Vec<RawReply>,
@@ -111,7 +113,7 @@ fn one(reply: Vec<u8>) -> Vec<Vec<u8>> {
 }
 
 impl Ecu {
-    /// The module's name in the profile, such as `engine`.
+    /// The module's name in the profile, such as `engine`, or `obd 7E0` for an `[[obd_ecu]]`.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -221,6 +223,7 @@ impl Ecu {
                 None if functional => Vec::new(),
                 _ => one(negative(sid, Nrc::ServiceNotSupported)),
             },
+            _ if self.obd_only => Vec::new(),
             0x10 => self.session_control(data),
             0x19 => self.read_dtc_information(data),
             0x22 => self.read_dids(data),
