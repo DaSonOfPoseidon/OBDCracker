@@ -744,7 +744,7 @@ const OBD_FUNCTIONAL_ID: u32 = 0x7DF;
 
 impl Profile {
     /// The names [`Profile::builtin`] accepts.
-    pub const BUILTIN: [&str; 2] = ["a7", "venza"];
+    pub const BUILTIN: [&str; 3] = ["a7", "venza", "camry"];
 
     /// The largest file [`Profile::from_file`] reads.
     pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -794,6 +794,7 @@ impl Profile {
         match name {
             "a7" => Self::from_toml(include_str!("../profiles/audi-a7-c7.toml")),
             "venza" => Self::from_toml(include_str!("../profiles/toyota-venza-xu80.toml")),
+            "camry" => Self::from_toml(include_str!("../profiles/toyota-camry-xv50.toml")),
             _ => Err(ProfileError::UnknownBuiltin(name.to_owned())),
         }
     }

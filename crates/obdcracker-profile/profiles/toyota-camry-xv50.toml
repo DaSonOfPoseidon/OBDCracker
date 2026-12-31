@@ -1,0 +1,131 @@
+# 2014 Toyota Camry (XV50, 2.5 L).
+#
+# The modules, their addresses and what each refused are what one read-only session found, with discovery over
+# 0x700..=0x7F7 and behind 0x750 (#96). `tests/data/camry-replies.txt` keeps the replies, and tests check the profile
+# against them. No module sent a value for any DID, so none is listed.
+#
+# A name here is what commaai/opendbc (docs/third-party.md) has at that address on Toyotas; none is confirmed by this
+# car. The other modules are named by their address, 0x730 too: opendbc has a second brake unit with the electric
+# parking brake there on late models, and a 2014 Camry has no electric parking brake.
+#
+# 0x780 and 0x784 refused every UDS read with 10 (general reject), which names no reason, so `uds` is unconfirmed for
+# them. The other 13 refused every UDS read with 11 (service not supported), the engine included, so their protocol is
+# unconfirmed too: kwp2000 is how `profile draft` marks a module that refuses UDS, and `read-local` can try them. The
+# engine answers OBD-II as well.
+
+name = "2014 Toyota Camry (XV50)"
+bitrate = 500000
+
+# 4T1 alone also covers other Toyotas, so the descriptor section is pinned to the one this car's VIN has. It is the only
+# Camry VIN seen, so another trim may be refused (--ignore-vin-mismatch). 2012 to 2014 are the XV50's US model years
+# before the facelift of 2015, whose modules may differ.
+[vin]
+wmi = ["4T1"]
+vds = "BF1FK"
+years = [2012, 2014]
+
+# The request IDs and the addresses behind 0x750 that the session asked.
+[discovery]
+first_request_id = 0x700
+last_request_id = 0x7F7
+reply_offset = 0x8
+
+[discovery_extended]
+request_id = 0x750
+reply_id = 0x758
+first_address = 0x08
+last_address = 0xFF
+
+[[module]]
+name = "module 710"
+request_id = 0x710
+response_id = 0x718
+protocol = "kwp2000"
+
+[[module]]
+name = "module 721"
+request_id = 0x721
+response_id = 0x729
+protocol = "kwp2000"
+
+[[module]]
+name = "module 730"
+request_id = 0x730
+response_id = 0x738
+protocol = "kwp2000"
+
+[[module]]
+name = "module 750/2A"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0x2A
+
+[[module]]
+name = "body control"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0x40
+
+[[module]]
+name = "module 750/90"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0x90
+
+[[module]]
+name = "module 750/AD"
+request_id = 0x750
+response_id = 0x758
+protocol = "kwp2000"
+extended_address = 0xAD
+
+[[module]]
+name = "airbag"
+request_id = 0x780
+response_id = 0x788
+protocol = "uds"
+
+[[module]]
+name = "airbag 2"
+request_id = 0x784
+response_id = 0x78C
+protocol = "uds"
+
+[[module]]
+name = "steering"
+request_id = 0x7A1
+response_id = 0x7A9
+protocol = "kwp2000"
+
+[[module]]
+name = "brakes"
+request_id = 0x7B0
+response_id = 0x7B8
+protocol = "kwp2000"
+
+[[module]]
+name = "instruments"
+request_id = 0x7C0
+response_id = 0x7C8
+protocol = "kwp2000"
+
+[[module]]
+name = "climate"
+request_id = 0x7C4
+response_id = 0x7CC
+protocol = "kwp2000"
+
+[[module]]
+name = "module 7C6"
+request_id = 0x7C6
+response_id = 0x7CE
+protocol = "kwp2000"
+
+[[module]]
+name = "engine"
+request_id = 0x7E0
+response_id = 0x7E8
+protocol = "kwp2000"

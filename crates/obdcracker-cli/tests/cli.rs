@@ -4921,7 +4921,7 @@ fn a_profile_that_is_neither_builtin_nor_a_file_lists_the_builtins() {
     assert_eq!(out.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("can't read delorean"), "{stderr}");
     assert!(
-        stderr.contains("built-in profiles are: a7, venza"),
+        stderr.contains("built-in profiles are: a7, venza, camry"),
         "{stderr}"
     );
 }

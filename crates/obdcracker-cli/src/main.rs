@@ -141,9 +141,9 @@ struct Cli {
               .try_map(|name| load_profile(name.as_ref())))]
     sim: Option<ChosenProfile>,
 
-    /// The vehicle profile that gives module addresses: a built-in one by name (a7, venza), else a
-    /// profile file (docs/profiles.md) [default: the --sim profile, else the OBD-II engine and
-    /// transmission IDs]. Before `fingerprint`, `scan`, `sweep`, `read-dids`, `read-local`, `dtc`
+    /// The vehicle profile that gives module addresses: a built-in one by name (a7, venza, camry),
+    /// else a profile file (docs/profiles.md) [default: the --sim profile, else the OBD-II engine
+    /// and transmission IDs]. Before `fingerprint`, `scan`, `sweep`, `read-dids`, `read-local`, `dtc`
     /// and `live`, the car's VIN is read and checked against the profile (see
     /// --ignore-vin-mismatch)
     #[arg(long, value_name = "PROFILE",
