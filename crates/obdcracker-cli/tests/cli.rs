@@ -2947,7 +2947,7 @@ mod json {
         assert!(stdout.ends_with('\n'), "{stdout}");
         assert_eq!(stdout.lines().count(), 1, "{stdout}");
         let document: Value = serde_json::from_str(&stdout).unwrap();
-        assert_eq!(document["schema"], 2, "{stdout}");
+        assert_eq!(document["schema"], 3, "{stdout}");
         assert_eq!(document["command"], command, "{stdout}");
         assert_eq!(document["obdcracker"], env!("CARGO_PKG_VERSION"));
         assert_eq!(document.as_object().unwrap().len(), 4, "{stdout}");
@@ -5259,7 +5259,7 @@ extended_address = 0x5F
                 ("camera".into(), Some("40".into())),
             ]
         );
-        assert_eq!(document["schema"], 2);
+        assert_eq!(document["schema"], 3);
     }
 
     #[test]

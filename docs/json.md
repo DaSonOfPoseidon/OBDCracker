@@ -25,7 +25,7 @@ obdcracker --json fingerprint > fingerprint.json
 ## The envelope
 
 ```json
-{"schema": 2, "command": "vin", "obdcracker": "0.1.0", "result": [{"source": "7E8", "vin": "WAU2MBFC6EN093415"}]}
+{"schema": 3, "command": "vin", "obdcracker": "0.1.0", "result": [{"source": "7E8", "vin": "WAU2MBFC6EN093415"}]}
 ```
 
 | Field | Meaning |
@@ -44,7 +44,8 @@ versions keep parsing: a change that would break them gets a new version, and th
 | Version | What it added |
 |---|---|
 | 1 | the first format |
-| 2 | the `diff` kinds `ObdPendingDtcNew`, `ObdPendingDtcCleared`, `ObdPermanentDtcNew`, `ObdPermanentDtcCleared`, `MilChanged` and `MonitorChanged`, the `List` values `ObdPendingDtcs`, `ObdPermanentDtcs` and `MonitorStatus`, and the units `Minutes` and `Ratio`. A `scan` from version 1 lacks the new `ecus[]` fields below, and `diff` compares nothing of them |
+| 2 | the `diff` kinds `ObdPendingDtcNew`, `ObdPendingDtcCleared`, `ObdPermanentDtcNew`, `ObdPermanentDtcCleared`, `MilChanged` and `MonitorChanged`, and the `List` values `ObdPendingDtcs`, `ObdPermanentDtcs` and `MonitorStatus`. A `scan` from version 1 lacks the new `ecus[]` fields below, and `diff` compares nothing of them |
+| 3 | the units `Minutes` and `Ratio` |
 
 ## Field forms
 
@@ -250,7 +251,7 @@ no value is stored (a VIN of 17 dashes).
   missing or garbled, and `null` otherwise.
 - `monitor_status`, `pending_dtcs`, `permanent_dtcs`, `freeze_frame`, `monitor_ids` and `monitor_ids_cut_short` are
   new in version 2. A version 1 document lacks them and reads with `null` for each, and `diff` compares nothing of
-  them. In a version 2 document only `monitor_status` (an ECU without PID 01) and `monitor_ids_cut_short` (a list that
+  them. From version 2 on only `monitor_status` (an ECU without PID 01) and `monitor_ids_cut_short` (a list that
   wasn't cut) are `null`; the others always have a value or an error.
 - `modules[].dtcs` are the DTCs with a fault bit set, as the 6 hex digits of the UDS DTC. The `P0401-00` form the text
   output shows for a module whose `dtc_count.format` is `"00"` or `"04"` is the first two bytes as the J2012 code and

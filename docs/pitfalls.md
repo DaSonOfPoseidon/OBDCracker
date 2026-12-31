@@ -573,6 +573,11 @@ Each entry names the class, what to check, and where it bit us.
   CAN ID" (gate, #112). When a field joins what tells two things apart, grep `docs/` and the comments for the other
   parts of the key ("match", "by name", "order", "twice") and add it to each claim.
 
+- **A new enum variant in a JSON result raises the schema version, released or not.** `scripts/install.sh` builds
+  `main` by default, so a reader of the current version exists as soon as it merges. Two new `Unit` variants went into
+  version 2, whose readers would have accepted the document and then failed on the unit (#448, gate). Bump
+  `SCHEMA`, add the row to `docs/json.md`'s version table, and grep that page and the CLI tests for the old number.
+
 ## Tests
 
 - **A test that never ends gets the container OOM-killed** (1 GB cap) rather than failing cleanly. Run termination
