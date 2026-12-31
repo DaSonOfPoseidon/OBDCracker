@@ -1147,3 +1147,32 @@ mod library {
         }
     }
 }
+
+mod discovery {
+    use super::*;
+    use obdcracker_transport::Timing;
+    use obdcracker_transport::discover::{Found, discover};
+
+    #[test]
+    fn each_command_set_finds_the_modules_behind_one_id_and_leaves_the_engine_answering() {
+        let candidates: Vec<ModuleIds> = [0x29, 0x2A, 0x3F, 0x40]
+            .map(|address| module(0x750, 0x758, Some(address)))
+            .into_iter()
+            .collect();
+        let policy = Policy::read_only().narrowed_to(&candidates).unwrap();
+        for adapter in ADAPTERS {
+            let mut elm = adapter.connect(car());
+            let found = discover(&mut elm, &policy, &candidates, Timing::default()).unwrap();
+            let addresses: Vec<Option<u8>> = found.iter().map(|m: &Found| m.address).collect();
+            assert_eq!(addresses, [Some(0x2A), Some(0x40)], "{adapter:?}");
+            let frames =
+                [0x29, 0x2A, 0x3F, 0x40].map(|address| frame(0x750, &[address, 0x22, 0xF1, 0x87]));
+            assert_eq!(elm.link().elm.sent, frames, "{adapter:?}");
+            assert_eq!(
+                read(&mut elm, &engine()),
+                [answer_from(0x7E8, None, 0x7E)],
+                "{adapter:?}"
+            );
+        }
+    }
+}

@@ -257,6 +257,55 @@ fn wide_discovery_is_refused_when_the_battery_is_too_low() {
     assert!(out.status.success(), "{}", stderr(&out));
 }
 
+// A profile whose only discovery is behind 750, and the flags that run it on the sim.
+fn extended_discovery(log: &Path, flags: &[&str]) -> Output {
+    let profile = log.with_extension("toml");
+    std::fs::write(
+        &profile,
+        "name = \"x\"\nbitrate = 500000\n[discovery_extended]\nrequest_id = 0x750\n\
+         reply_id = 0x758\nfirst_address = 0x08\nlast_address = 0xFF\n",
+    )
+    .unwrap();
+    let mut args = vec!["--sim", "a7", "--profile", profile.to_str().unwrap()];
+    args.extend(flags);
+    args.extend([
+        "--audit-log",
+        log.to_str().unwrap(),
+        "scan",
+        "--discover-extended",
+    ]);
+    let out = obdcracker(&args);
+    let _ = std::fs::remove_file(&profile);
+    out
+}
+
+#[test]
+fn a_battery_that_drops_stops_extended_discovery() {
+    let log = temp_log("extended");
+    let out = extended_discovery(&log, &["--sim-voltage-drop", "20:11.0"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("stopped: the supply voltage fell to 11 V after 50 requests")
+            && stderr(&out).contains("the other 182 addresses weren't asked"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(requests(&log), 50);
+}
+
+#[test]
+fn extended_discovery_is_refused_when_the_battery_is_too_low() {
+    let log = temp_log("extended-refused");
+    let out = extended_discovery(&log, &["--sim-voltage", "11.5"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("scan --discover-extended"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(requests(&log), 0);
+}
+
 #[test]
 fn a_dry_run_reads_no_voltage() {
     let log = temp_log("dry");
