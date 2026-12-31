@@ -377,7 +377,8 @@ obdcracker --profile a7 scan --discover --patient-ids 71D,755  # and ask these a
 After the first pass, asks each listed request ID that didn't answer again, waiting up to 5 s for each (about 1 s on
 a plain ELM327), for a module that answers slowly. The A7 gateway's tables list 71D and 755 as request IDs (#169).
 Each ID is three hex digits and must be one the first pass asks, listed once; anything else is refused before anything
-is sent. With `--wide`, the recheck before the wide pass skips the IDs already asked here.
+is sent. That includes an ID that modules [behind an extended address](#modules-behind-an-extended-address) use, such as
+750: the first pass doesn't ask it. With `--wide`, the recheck before the wide pass skips the IDs already asked here.
 
 ### `--discover --wide`
 
