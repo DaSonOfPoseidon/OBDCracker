@@ -167,6 +167,8 @@ struct Seen {
     malformed_dids: BTreeSet<u16>,
     // DIDs answered with no data.
     empty_dids: BTreeSet<u16>,
+    // DIDs refused when asked for alone.
+    refused_dids: BTreeSet<u16>,
 }
 
 impl Seen {
@@ -332,6 +334,9 @@ impl<'a> Log<'a> {
             _ => {}
         }
         if outcome.is_err() {
+            if let [0x22, high, low] = *open.payload {
+                seen.refused_dids.insert(u16::from_be_bytes([high, low]));
+            }
             return Ok(());
         }
         let mut vin = None;
@@ -562,7 +567,9 @@ fn modules(
 }
 
 // The DIDs the draft doesn't list: read only in the extended session, asked for only in reads of
-// several (whose replies may have left some out), or answered with a malformed value or no data.
+// several (whose replies may have left some out), answered with a malformed value or no data, or
+// asked for in a read of several and refused alone. A DID refused alone and nothing else gets no
+// note: a scan asks for many a module doesn't have.
 fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
     let mut note = |dids: Vec<u16>, why: &str| {
         if !dids.is_empty() {
@@ -592,6 +599,7 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
                     && !seen.extended_dids.contains(did)
                     && !seen.malformed_dids.contains(did)
                     && !seen.empty_dids.contains(did)
+                    && !seen.refused_dids.contains(did)
             })
             .collect(),
         "asked for only with other DIDs, which gives no lengths",
@@ -615,6 +623,20 @@ fn note_dids(notes: &mut Vec<String>, label: &str, seen: &Seen) {
             })
             .collect(),
         "answered with no data",
+    );
+    note(
+        seen.refused_dids
+            .iter()
+            .copied()
+            .filter(|did| {
+                unlisted(did)
+                    && seen.grouped_dids.contains(did)
+                    && !seen.extended_dids.contains(did)
+                    && !seen.malformed_dids.contains(did)
+                    && !seen.empty_dids.contains(did)
+            })
+            .collect(),
+        "refused when asked for by itself",
     );
 }
 

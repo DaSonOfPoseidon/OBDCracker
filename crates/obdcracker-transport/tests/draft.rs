@@ -669,6 +669,131 @@ fn a_did_answered_with_no_data_gets_one_note() {
     );
 }
 
+// A refused read of one DID.
+fn refused_read(did: &str) -> [String; 2] {
+    [tx("710", &format!("22 {did}")), rx("77A", "7F 22 31")]
+}
+
+// An answered read of F187 and 0600 together.
+fn grouped_read() -> [String; 2] {
+    [
+        tx("710", "22 F1 87 06 00"),
+        rx("77A", "62 F1 87 41 06 00 41"),
+    ]
+}
+
+const GROUPED_ONLY: &str = "asked for only with other DIDs, which gives no lengths";
+
+#[test]
+fn a_did_refused_alone_isnt_noted_as_asked_for_only_with_others() {
+    let notes_of = |lines: &[[String; 2]]| drafted(&lines.concat()).notes;
+    let expected = [
+        format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+        "module 710: left out DID 0600, refused when asked for by itself".to_owned(),
+    ];
+    let (grouped, refused) = (grouped_read(), refused_read("06 00"));
+    assert_eq!(notes_of(&[grouped.clone(), refused.clone()]), expected);
+    assert_eq!(notes_of(&[refused.clone(), grouped.clone()]), expected);
+    let pending = [tx("710", "22 06 00"), rx("77A", "7F 22 78")];
+    let late = [pending[0].clone(), pending[1].clone(), refused[1].clone()];
+    assert_eq!(
+        drafted(&[grouped.to_vec(), late.to_vec()].concat()).notes,
+        expected
+    );
+    // Response-pending alone refuses nothing.
+    assert_eq!(
+        notes_of(&[grouped, pending]),
+        [format!(
+            "module 710: left out DIDs 0600, F187, {GROUPED_ONLY}"
+        )]
+    );
+}
+
+#[test]
+fn a_refused_did_is_noted_only_when_also_asked_for_with_others() {
+    let listed_one = read("710", "77A", 0x0601, b"A");
+    let alone = drafted(&[listed_one.clone(), refused_read("06 00")].concat());
+    assert_eq!(alone.notes, [] as [&str; 0]);
+
+    // A refused read of several refuses none of them in particular.
+    let refused_group = [tx("710", "22 F1 87 06 00"), rx("77A", "7F 22 31")];
+    let lines = [listed_one.clone(), refused_group.clone()].concat();
+    assert_eq!(drafted(&lines).notes, [] as [&str; 0]);
+    let lines = [listed_one, refused_group, refused_read("06 00")].concat();
+    assert_eq!(drafted(&lines).notes, [] as [&str; 0]);
+}
+
+#[test]
+fn a_did_also_refused_alone_gets_one_note() {
+    let grouped = [
+        tx("710", "22 F1 87 06 00"),
+        rx("77A", "62 F1 87 41 06 00 41"),
+    ];
+    let refused = [refused_read("F1 87"), refused_read("06 00")].concat();
+
+    // Read, before or after the refusal, it is listed.
+    let good = read("710", "77A", 0x0600, b"A");
+    for lines in [
+        [refused.clone(), good.to_vec()].concat(),
+        [good.to_vec(), refused.clone()].concat(),
+    ] {
+        let draft = drafted(&[grouped.to_vec(), lines].concat());
+        assert_eq!(listed(&draft), [0x0600]);
+        assert_eq!(
+            draft.notes,
+            ["module 710: left out DID F187, refused when asked for by itself"]
+        );
+    }
+
+    let cases = [
+        (empty_read(0xF187).to_vec(), "answered with no data"),
+        (
+            read("710", "77A", 0xF187, &[0x01, 0xFF]).to_vec(),
+            "answered with something other than the text ISO 14229-1 says it holds",
+        ),
+        (
+            [
+                [tx("710", "10 03"), rx("77A", "50 03")],
+                read("710", "77A", 0xF187, b"A"),
+            ]
+            .concat(),
+            "read only in the extended session",
+        ),
+    ];
+    for (also, why) in cases {
+        let lines = [grouped.to_vec(), refused_read("F1 87").to_vec(), also].concat();
+        let mut notes = drafted(&lines).notes;
+        notes.sort();
+        let mut expected = [
+            format!("module 710: left out DID F187, {why}"),
+            format!("module 710: left out DID 0600, {GROUPED_ONLY}"),
+        ];
+        expected.sort();
+        assert_eq!(notes, expected);
+    }
+}
+
+#[test]
+fn each_modules_refusals_are_its_own() {
+    let other = |request: &str, reply: &str| [tx("714", request), rx("77E", reply)];
+    let lines = [
+        grouped_read(),
+        refused_read("06 00"),
+        other("22 F1 87 06 00", "62 F1 87 41 06 00 41"),
+        other("22 F1 87", "7F 22 31"),
+    ]
+    .concat();
+    assert_eq!(
+        drafted(&lines).notes,
+        [
+            format!("module 710: left out DID F187, {GROUPED_ONLY}"),
+            "module 710: left out DID 0600, refused when asked for by itself".to_owned(),
+            format!("module 714: left out DID 0600, {GROUPED_ONLY}"),
+            "module 714: left out DID F187, refused when asked for by itself".to_owned(),
+        ]
+    );
+}
+
 #[test]
 fn no_value_reaches_the_draft() {
     let serial = b"SN123456789";
