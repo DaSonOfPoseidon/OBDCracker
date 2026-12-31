@@ -203,6 +203,12 @@ assert_eq!(checked, VinCheck::Match { vin: "WAU2MBFC6EN093415".to_owned() });
 assert!(checked.passes());
 ```
 
+## KWP2000 modules on ISO-TP
+
+`transport::read_local::read_local` reads a module that speaks KWP2000 on ISO-TP, as the CLI's
+[`read-local`](usage.md#read-local) does: identification (`1A`), local identifiers (`21`) and DTCs (`18`), with the data
+returned as bytes. Only call it for a module the car's profile lists as `kwp2000`.
+
 ## Extended-session reads
 
 Reads that need the extended diagnostic session go through `transport::ExtendedSession`; `scan::scan_with` uses it
@@ -222,7 +228,7 @@ you ask: the CLI's guard (refusing a long command at the start) is yours to writ
 
 ## JSON
 
-With the `serde` feature, the results of `scan`, `fingerprint`, `sweep_dids`, `read_dtc_detail`, `read_dids` and
+With the `serde` feature, the results of `scan`, `fingerprint`, `sweep_dids`, `read_dtc_detail`, `read_dids`, `read_local` and
 `Elm::info` implement `Serialize` and `Deserialize` in the forms the CLI's `--json` prints ([JSON output](json.md)): byte
 strings as upper-case spaced hex, CAN IDs as 3 or 8 hex digits, DIDs and PIDs as hex, a result as `{"value": ...}` or
 `{"error": ...}`. A value reads back exactly as it was written, and text that isn't one of the forms is an error (a `DtcFormat` or

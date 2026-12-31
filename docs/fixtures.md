@@ -11,7 +11,8 @@ part number in each F18C and the odometer (mode 01 PID A6) are made up; everythi
 [`venza-replies.txt`](../crates/obdcracker-profile/tests/data/venza-replies.txt) keeps those replies, and
 `tests/venza.rs` replays them. It differs from the car in that:
 
-- the profile's `kwp2000` modules aren't simulated, so `scan --discover-extended` finds 8 addresses fewer;
+- the profile's `kwp2000` modules aren't in the fixture, since what they answer isn't known, so
+  `scan --discover-extended` finds 8 addresses fewer and `read-local` gets no reply from them;
 - the list of supported mode 09 PIDs shows only those a fixture has a key for;
 - the session asked for DTC reports 0x01 and 0x02 only, so no module lists another, and `dtc` gets NRC 0x12 for a
   DTC's snapshots and extended data. Module 7F1 refused both reports as an unsupported service, which the fixture says
@@ -59,7 +60,8 @@ request ID, such as `obd 7E0`.
 
 | Field | Meaning |
 |---|---|
-| `module` | The profile module's name. |
+| `module` | The profile module's name. A `tp20` one is refused. |
+| `refuses_with` | An NRC: the module refuses with it every request that its `[[ecu.raw]]` entries and `[ecu.obd]` don't answer. Not 0x00 or 0x78. For a [`kwp2000` module](#kwp2000-modules), and for a `uds` one that takes no UDS service: it can't be given with `did`, `dtc` or a `dtc_*` or `status_availability` field. |
 | `dtc_format` | The DTC format identifier (ISO 14229-1 D.4) sent in the count report (0x01). Default 0x01, ISO 14229-1's own format. Only allowed when `dtc_reports` includes 0x01. |
 | `status_availability` | The status bits the module supports (ISO 14229-1 D.2). Default 0xFF, every bit. A DTC may not have a status bit outside it. |
 | `dtc_reports` | The ReadDTCInformation sub-functions it answers, from 0x01, 0x02, 0x04, 0x06, 0x0A (count by status mask, DTCs by status mask, one DTC's snapshots and extended data with no records, supported DTCs). The others get NRC 0x12. Default all five. Not empty, no repeats. |
@@ -68,6 +70,14 @@ request ID, such as `obd 7E0`.
 | `[ecu.obd]` | OBD-II data (below). |
 | `[[ecu.did]]` | UDS data identifiers (below). |
 | `[[ecu.raw]]` | Replies sent as the car sent them (below). |
+
+### `kwp2000` modules
+
+A module the profile lists as `kwp2000` answers its `[[ecu.raw]]` entries, whose replies are matched to their requests
+as KWP2000's (`obdcracker_core::response::kwp2000_answers`), and its `[ecu.obd]` table under the
+[same ID rule](#checks-across-the-file). It refuses every other request with `refuses_with`, 0x11 when none is given,
+and takes no `did`, `dtc`, `dtc_*` or `status_availability` field. A broadcast OBD-II request it doesn't support is met
+with silence.
 
 ### `dtc`
 
@@ -115,7 +125,8 @@ A reply the car sent that the sim can't build, such as one too short to decode. 
 request, after `pending` response-pending replies (default 0).
 
 - `request` and `reply` are space-separated hex bytes.
-- The reply must answer the request (`obdcracker_core::response::answers`, or `answers_after_pending` when `pending`
-  is above 0, since the final reply comes even to a suppressed request).
+- The reply must answer the request: for a `uds` module by `obdcracker_core::response::answers`, or
+  `answers_after_pending` when `pending` is above 0, since the final reply comes even to a suppressed request; for a
+  `kwp2000` one by `kwp2000_answers`.
 - The request can't be session control (`10 ..`), which changes the module's state and a raw reply would skip.
 - Two entries can't have the same request.

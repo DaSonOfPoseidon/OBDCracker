@@ -403,7 +403,8 @@ impl Module {
 pub enum Protocol {
     /// UDS (ISO 14229) on ISO-TP.
     Uds,
-    /// KWP2000 (ISO 14230) on ISO-TP. Nothing reads such a module yet.
+    /// KWP2000 (ISO 14230) on ISO-TP, read through `obdcracker_transport::read_local`. Scan
+    /// doesn't read such a module.
     Kwp2000,
     /// VW TP2.0 transport with KWP2000, read through `obdcracker_transport::tp20::ChannelSession`.
     /// Scan doesn't read such a module yet (#170).

@@ -221,7 +221,7 @@ protocol = "uds"
 extended_address = 0x7C
 
 # 750/90, 91, 92, 93, AB, AD, B0 and EC answered every UDS read with 11 (service not supported), so their protocol
-# is unconfirmed: kwp2000 is how `profile draft` marks a module that refuses UDS, and nothing reads them yet.
+# is unconfirmed: kwp2000 is how `profile draft` marks a module that refuses UDS, and `read-local` can try them.
 [[module]]
 name = "module 750/90"
 request_id = 0x750

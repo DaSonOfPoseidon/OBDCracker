@@ -1,7 +1,7 @@
 # Using the CLI
 
-Plug the adapter into the car and turn the ignition on. `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live` send requests only
-through the [safety policy](safety.md), and with a real adapter they append to an audit log. `ports`, `adapter`, `monitor`,
+Plug the adapter into the car and turn the ignition on. `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`,
+`read-local` and `live` send requests only through the [safety policy](safety.md), and with a real adapter they append to an audit log. `ports`, `adapter`, `monitor`,
 `update`, `diff`, `profile draft` and `profile import-obdb` send nothing to the car (`monitor` writes an audit log too,
 of the frames it heard). `ports`, `update`, `diff` and the two `profile` commands write no audit log; `adapter` writes
 one only if connecting to the adapter fails, recording what it sent the adapter and heard back.
@@ -87,11 +87,11 @@ connect, so the CLI warns about it, and the audit log records which link a sessi
 
 Two options, each with its own list of commands:
 
-- `--dry-run` works with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `live` and `update`. The car commands print the frames
-  they would send and open no adapter; `update` makes the same lookups and prints the command it would run, and installs
+- `--dry-run` works with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `read-local`, `live` and `update`.
+  The car commands print the frames they would send and open no adapter; `update` makes the same lookups and prints the command it would run, and installs
   nothing. `adapter`, `diff` and the `profile` commands refuse it, and `ports` ignores it.
-- `--sim a7` and `--sim venza` work with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live`, and run the
-  command against a simulated A7 or Venza. `adapter`, `update`, `diff` and the `profile` commands refuse them with status
+- `--sim a7` and `--sim venza` work with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `read-local` and
+  `live`, and run the command against a simulated A7 or Venza. `adapter`, `update`, `diff` and the `profile` commands refuse them with status
   2, and `ports` ignores them.
 
 ## Vehicle profiles (`--profile`)
@@ -110,7 +110,7 @@ together with a profile file, which then sets the addresses used on the simulate
 
 ## Battery voltage
 
-Before `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids` and `live` send anything, the CLI asks the adapter what voltage
+Before `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `read-local` and `live` send anything, the CLI asks the adapter what voltage
 it sees (`ATRV`) and writes the reading to the audit log (`"dir":"voltage"`; an ELM327 or STN also logs the `ATRV`
 command and its answer). A dry run has no car and reads nothing; `adapter` just shows the voltage. With the engine
 off:
@@ -186,7 +186,7 @@ printed to stderr but isn't a failure if another ECU gave a VIN. A malformed VIN
 
 ### Checking the car against `--profile`
 
-With `--profile`, `fingerprint`, `scan`, `sweep`, `read-dids`, `dtc` and `live` first read the car's VIN (the same `09 02`
+With `--profile`, `fingerprint`, `scan`, `sweep`, `read-dids`, `read-local`, `dtc` and `live` first read the car's VIN (the same `09 02`
 request as `vin`, after the battery check and after the command's own arguments have been checked) and compare it with
 the profile's `[vin]` table. Only an explicit `--profile` is checked: `--sim` already is the car its profile describes,
 and without a profile there is nothing to compare with. `vin` itself is not checked.
@@ -216,7 +216,7 @@ dry run: the car's VIN wasn't compared with the a7 profile
 
 Some cars put several modules on one pair of CAN IDs and tell them apart by an extended-address byte, as Toyota does on
 0x750. A profile lists each with its [`extended_address`](profiles.md), and `scan`, `fingerprint`, `dtc`, `read-dids`,
-`sweep` and `live` read it like any other module. Text shows it as its reply ID and address (`758/2A`), and `--json`
+`sweep` and `live` read it like any other module, as `read-local` does a `kwp2000` one. Text shows it as its reply ID and address (`758/2A`), and `--json`
 documents give it an [`address`](json.md#field-forms) field.
 
 Through an ELM327, a request to such a module is at most 6 bytes ([why](elm327.md#sub-addressed-modules)). Reading
@@ -367,7 +367,7 @@ obdcracker --profile a7 scan --discover  # also look for modules the profile doe
 First looks for modules the profile doesn't list. It reads the part number (`22 F1 87`) from each request ID in the
 profile's discovery range, one at a time and through the policy narrowed to those IDs, then scans whatever answered
 along with the profile's modules. A module the profile lists with a protocol other than `uds` (such as `kwp2000`) is
-only reported, since `scan` can't read it. Whatever a discovery pass finds counts as an answer, so scan doesn't end
+only reported, since `scan` can't read it ([`read-local`](#read-local) reads a `kwp2000` one). Whatever a discovery pass finds counts as an answer, so scan doesn't end
 with `nothing answered`. An ID in the range that another one is answered on isn't asked
 ([details](profiles.md#discovery-ranges)). On the A7 the range is 0x700 to 0x769, replies at +0x6A. A module whose
 request ID is past 0x769 isn't found by that pass.
@@ -579,6 +579,60 @@ command would refuse is refused before that first read. If the first read gets n
 prints the frames of the whole request only, and `--elm-segmenting caf0` chooses how an STN sends it
 ([above](#sending-a-long-request-on-an-stn---elm-segmenting)).
 
+## `read-local`
+
+```sh
+obdcracker --profile camry.toml read-local --module engine --ident 88,9B --local 01,02 --dtcs
+```
+
+Reads one profile module that speaks KWP2000 (ISO 14230-3) on ISO-TP, the profile's `protocol = "kwp2000"`, to find
+out which reads it answers. No car has confirmed it yet: it has been run only against simulated modules and a fake
+adapter.
+
+| Option | What it sends |
+|---|---|
+| `--ident 88,9B` | `1A 88`, then `1A 9B`: ReadEcuIdentification, one request for each identification option |
+| `--local 01,02` | `21 01`, then `21 02`: ReadDataByLocalIdentifier, one request for each local identifier |
+| `--dtcs` | `18 00 FF 00`: ReadDiagnosticTroubleCodesByStatus, every group |
+
+Give at least one of the three. Each value is two hex digits, with no repeats within a list, and a run is at most 32
+requests in all. They go out once each, in the order identification, local identifiers, DTCs, and the policy approves
+every one, as KWP2000 reads, before the first is sent. `read-local` takes only a `kwp2000` module, and `read-dids`,
+`sweep`, `dtc` and `live` take only a `uds` one.
+
+Each request is printed with the module's reply ID and name. Nothing is decoded, since each manufacturer lays these
+replies out its own way:
+
+```
+7B8 combination 1A 87 (no reply)
+7B8 combination 1A 88 [88 41 42] (may answer an earlier request)
+7B8 combination 21 01 [41 42 43] "ABC"
+7B8 combination 21 02 (service 0x21 refused: request out of range (0x31))
+7B8 combination 18 00 FF 00 [00]
+```
+
+After `21 XX` the bytes are what follows `61 XX`. After `1A` and `18` they are everything that follows `5A` or `58`:
+ISO 14230-3 leaves what a `1A` reply echoes to the manufacturer. A `1A` or `21` reply whose bytes are all printable
+ASCII is also shown as quoted text (with `\"` and `\\` inside). A reply too short to hold anything is printed with the
+reason and its bytes, and a refusal by name.
+
+A refusal or a silence doesn't stop the run, with two exceptions, and then the requests not sent are named on stderr:
+
+- two requests in a row get no reply, so a module that isn't there doesn't cost a wait for each request;
+- the module says it is busy (NRC 0x21): ask for the rest a little later.
+
+A failure of the adapter ends the run too, and what was read before it is still printed.
+
+`(may answer an earlier request)` means an earlier request of the same service went unanswered, and nothing in this
+reply says which of the two it answers: only a positive reply to `21` echoes what was asked. Read it again on its own
+before relying on it.
+
+The command exits 0 when any request got data, 1 when none did or the adapter failed, and 2 for a bad command line (none
+of the three options, a value that isn't two hex digits, a repeat, more than 32 requests, a module the profile doesn't
+have or one that isn't `kwp2000`, no profile). `--dry-run` prints the frames of every request. The simulated cars hold no
+answers for their `kwp2000` modules, so under `--sim` those are silent. [`--json`](json.md#read-local) has the same
+reads.
+
 ## `live`
 
 ```sh
@@ -741,7 +795,8 @@ obdcracker diff before.json after.json
 Compares two [`--json`](#json-output---json) documents of the same command and prints what changed from the first to the
 second, one line per change, or `no changes`. It opens no adapter, needs no profile and writes no audit log, so every flag
 that picks an adapter, a profile or the log (and `--dry-run`) is refused with status 2. It works on `fingerprint`, `scan`,
-`sweep`, `vin` and `read-dids` documents; a document of another command (`dtc`, `adapter`, `ports`, or `diff`'s own output),
+`sweep`, `vin` and `read-dids` documents; a document of another command (`read-local`, `dtc`, `adapter`, `ports`, or
+`diff`'s own output),
 two documents of different commands, a file that can't be read, isn't UTF-8 or JSON, is over 64 MiB, has a schema this build
 doesn't read, or a result that isn't its command's is an error that names the file (status 2, nothing on stdout).
 
@@ -843,7 +898,7 @@ obdcracker --sim a7 --json vin
 ```
 
 `--json` goes before the command, like the other flags. It works with `vin`, `fingerprint`, `scan`, `sweep`,
-`read-dids`, `dtc`, `adapter` and `ports`, and prints the changes [`diff`](#diff) finds. It is refused with `--dry-run`,
+`read-dids`, `read-local`, `dtc`, `adapter` and `ports`, and prints the changes [`diff`](#diff) finds. It is refused with `--dry-run`,
 `live`, `update` and the `profile` commands (status 2). stdout holds only the document, and the exit status is the one
 the text output would give. The fields and their forms are in
 [JSON output](json.md).
