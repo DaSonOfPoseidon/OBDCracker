@@ -101,12 +101,12 @@ obdcracker --profile a7 scan            # a built-in profile, by name
 obdcracker --profile camry.toml scan    # a profile file
 ```
 
-`--profile` takes a built-in profile's name (`a7`, `venza` or `camry`) or else reads the value as the path of a profile file
-([format](profiles.md#file-format)). A built-in name wins over a file of that name, so write `./a7` to load the file.
-The file is read once, before any adapter is opened: one that can't be read, isn't UTF-8, is over 4 MiB or isn't a
-valid profile ends the command with exit status 2 and nothing sent. A profile only narrows what the
-[safety policy](safety.md) allows, whichever way it was loaded. `--sim` takes built-in names only, and can be given
-together with a profile file, which then sets the addresses used on the simulated car.
+`--profile` takes a built-in profile's name (`a7`, `venza` or `camry`) or else reads the value as the path of a profile
+file ([format](profiles.md#file-format)). A built-in name wins over a file of that name, so write `./a7` to load the
+file. The file is read once, before any adapter is opened: one that can't be read, isn't UTF-8, is over 4 MiB or isn't a
+valid profile ends the command with exit status 2 and nothing sent. A profile only narrows what the [safety
+policy](safety.md) allows, whichever way it was loaded. `--sim` takes built-in names only, and can be given together
+with a profile file, which then sets the addresses used on the simulated car.
 
 ## Battery voltage
 

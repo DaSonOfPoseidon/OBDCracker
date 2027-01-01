@@ -22,8 +22,9 @@ without `--profile`; a run with it, which the module reads need, can overflow.
 ## File format
 
 A profile is TOML. Unknown fields are errors. `Profile::from_toml`, `Profile::from_file` and `Profile::validate` check
-everything below. The built-in profiles, `a7`, `venza` and `camry`, are loaded by name (`Profile::builtin`), your own from a file
-(`Profile::from_file`, at most 4 MiB, or [`--profile <FILE>`](usage.md#vehicle-profiles---profile) on the CLI).
+everything below. The built-in profiles, `a7`, `venza` and `camry`, are loaded by name (`Profile::builtin`), your own
+from a file (`Profile::from_file`, at most 4 MiB, or [`--profile <FILE>`](usage.md#vehicle-profiles---profile) on the
+CLI).
 
 ### Top level
 
