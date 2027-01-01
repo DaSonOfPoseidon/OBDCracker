@@ -90,9 +90,9 @@ Two options, each with its own list of commands:
 - `--dry-run` works with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `read-local`, `live` and `update`.
   The car commands print the frames they would send and open no adapter; `update` makes the same lookups and prints the command it would run, and installs
   nothing. `adapter`, `diff` and the `profile` commands refuse it, and `ports` ignores it.
-- `--sim a7` and `--sim venza` work with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`, `read-local` and
-  `live`, and run the command against a simulated A7 or Venza. `adapter`, `update`, `diff` and the `profile` commands refuse them with status
-  2, and `ports` ignores them.
+- `--sim a7`, `--sim venza` and `--sim camry` work with `vin`, `fingerprint`, `scan`, `sweep`, `dtc`, `read-dids`,
+  `read-local` and `live`, and run the command against a simulated A7, Venza or Camry. `adapter`, `update`, `diff` and
+  the `profile` commands refuse them with status 2, and `ports` ignores them.
 
 ## Vehicle profiles (`--profile`)
 
@@ -101,7 +101,7 @@ obdcracker --profile a7 scan            # a built-in profile, by name
 obdcracker --profile camry.toml scan    # a profile file
 ```
 
-`--profile` takes a built-in profile's name (`a7` or `venza`) or else reads the value as the path of a profile file
+`--profile` takes a built-in profile's name (`a7`, `venza` or `camry`) or else reads the value as the path of a profile file
 ([format](profiles.md#file-format)). A built-in name wins over a file of that name, so write `./a7` to load the file.
 The file is read once, before any adapter is opened: one that can't be read, isn't UTF-8, is over 4 MiB or isn't a
 valid profile ends the command with exit status 2 and nothing sent. A profile only narrows what the
@@ -236,10 +236,13 @@ obdcracker fingerprint
 Identifies the engine and transmission software: calibration IDs and CVNs (OBD-II mode 09), then part numbers and
 versions (UDS `22 F187`, `F188`, `F189`, `F191`, `F19E`), one read at a time. A tune changes the CVNs, so a saved
 fingerprint shows later what changed. Module addresses come from the profile's `engine` and `transmission` modules
-(`--profile`, else `--sim`), or the OBD-II engine and transmission IDs without one. A profile with only one of the two
-has that one read, with a note on stderr about the other; one with neither is refused (exit 2). On an adapter whose driver paces its replies (every plain ELM327, and an STN below 115200 baud) the
-calibration IDs and CVNs are asked of each emissions ECU in turn rather than by broadcast, after a mode 01 PID 00
-broadcast that finds the ECUs, so that several ECUs' long replies don't overflow the adapter
+(`--profile`, else `--sim`), or the OBD-II engine and transmission IDs without one. The DIDs are read only from a plain
+UDS module: for one the profile lacks, or lists with another protocol, a note on stderr says its DIDs aren't read, and
+the calibration IDs and CVNs are read all the same. A profile with neither module is refused (exit 2).
+
+On an adapter whose driver paces its replies (every plain ELM327, and an STN below 115200 baud) the calibration IDs and
+CVNs are asked of each emissions ECU in turn rather than by broadcast, after a mode 01 PID 00 broadcast that finds the
+ECUs, so that several ECUs' long replies don't overflow the adapter
 ([details](scanning.md#module-discovery)); `--dry-run` shows the broadcasts.
 
 ## `scan`
@@ -582,7 +585,7 @@ prints the frames of the whole request only, and `--elm-segmenting caf0` chooses
 ## `read-local`
 
 ```sh
-obdcracker --profile camry.toml read-local --module engine --ident 88,9B --local 01,02 --dtcs
+obdcracker --profile camry read-local --module engine --ident 88,9B --local 01,02 --dtcs
 ```
 
 Reads one profile module that speaks KWP2000 (ISO 14230-3) on ISO-TP, the profile's `protocol = "kwp2000"`, to find

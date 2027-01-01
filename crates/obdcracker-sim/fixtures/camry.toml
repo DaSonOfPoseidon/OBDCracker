@@ -1,6 +1,6 @@
 # What the owner's 2014 Camry answered in its first read-only session (#96, 2026-12-31). Its VIN is made up;
 # everything else is what the car sent: crates/obdcracker-profile/tests/data/camry-replies.txt keeps the replies, and
-# tests/camry.rs replays them. The OBD-II readings are those of the scan with the engine running.
+# tests/camry.rs replays them. The mode 01 readings are those of a scan with the engine running.
 #
 # No module sent a value or a DTC over UDS. The kwp2000 ones refuse with 11, as the car did every UDS read, and the two
 # airbag modules with 10. The car was never sent KWP2000's own reads (`read-local`), so the 11 a kwp2000 module answers

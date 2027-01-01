@@ -2,8 +2,9 @@
 
 A fixture is a TOML file that says what each simulated module answers. [`SimBus::new`](../crates/obdcracker-sim/src/lib.rs)
 takes a [vehicle profile](profiles.md) (where each module sits) and a fixture (what it says). The built-in ones are
-[`a7.toml`](../crates/obdcracker-sim/fixtures/a7.toml) and
-[`venza.toml`](../crates/obdcracker-sim/fixtures/venza.toml). Every field is checked when the car is built, and an
+[`a7.toml`](../crates/obdcracker-sim/fixtures/a7.toml),
+[`venza.toml`](../crates/obdcracker-sim/fixtures/venza.toml) and
+[`camry.toml`](../crates/obdcracker-sim/fixtures/camry.toml). Every field is checked when the car is built, and an
 unknown field is an error.
 
 `venza.toml` is what the owner's 2024 Venza answered in its first read-only session (#401). Its VIN, what follows the
@@ -17,6 +18,14 @@ part number in each F18C and the odometer (mode 01 PID A6) are made up; everythi
 - the session asked for DTC reports 0x01 and 0x02 only, so no module lists another, and `dtc` gets NRC 0x12 for a
   DTC's snapshots and extended data. Module 7F1 refused both reports as an unsupported service, which the fixture says
   only for the two requests the session sent (`[[ecu.raw]]`).
+
+`camry.toml` is what the owner's 2014 Camry answered in its first read-only session (#96). Its VIN is made up;
+everything else is what the car sent. [`camry-replies.txt`](../crates/obdcracker-profile/tests/data/camry-replies.txt)
+keeps those replies, and `tests/camry.rs` replays them. It differs from the car in that:
+
+- the car was never sent a KWP2000 read, so the NRC 0x11 that `read-local` gets from a `kwp2000` module is a stand-in;
+- the list of supported mode 09 PIDs shows only those a fixture has a key for;
+- the mode 01 readings are one scan's, with the engine running, and don't change.
 
 The other files in `crates/obdcracker-sim/fixtures/` aren't built into a car:
 

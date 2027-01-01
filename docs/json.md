@@ -162,7 +162,8 @@ reader may recompute it, and [`diff`](usage.md#diff) ignores it. Documents from 
 ```
 
 `ecus` is each emissions ECU's mode 09 PID 04 and 06 answers. A `null` calibration ID is an empty slot (sent as only
-0x00 padding) and keeps its place beside its CVN. `modules` is each module's identification DIDs. A DID's value is
+0x00 padding) and keeps its place beside its CVN. `modules` is each module's identification DIDs, empty when the profile
+has no engine or transmission that speaks plain UDS. A DID's value is
 `{"Text": "..."}`, `{"Bytes": "1A 2A"}` for data that isn't printable text, or `"NotSet"` for a placeholder that says
 no value is stored (a VIN of 17 dashes).
 

@@ -1,7 +1,7 @@
 # What the owner's 2014 Camry sent in its first read-only session (#96, 2026-12-31): one line per reply, as
 # `<reply ID>[/<address byte>] <request> > <reply>`. The OBD-II requests were broadcast to 0x7DF, the others sent to
-# the module. The OBD-II readings are those of the scan with the engine running. A placeholder stands in for the VIN
-# (4T1BF1FK7EU000000). Everything else is as the car sent it.
+# the module. The OBD-II replies are those of `vin`, of `fingerprint` and of the scan with the engine running. A
+# placeholder stands in for the VIN (4T1BF1FK7EU000000). Everything else is as the car sent it.
 
 # Modules (discovery over 0x700..=0x7F7 and behind 0x750, and the scan of what answered).
 718 22 F1 87 > 7F 22 11
