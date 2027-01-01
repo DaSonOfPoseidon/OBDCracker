@@ -632,9 +632,11 @@ before relying on it.
 
 The command exits 0 when any request got data, 1 when none did or the adapter failed, and 2 for a bad command line (none
 of the three options, a value that isn't two hex digits, a repeat, more than 32 requests, a module the profile doesn't
-have or one that isn't `kwp2000`, no profile). `--dry-run` prints the frames of every request. The simulated cars hold no
-answers for their `kwp2000` modules, so under `--sim` those are silent. [`--json`](json.md#read-local) has the same
-reads.
+have or one that isn't `kwp2000`, no profile). `--dry-run` prints the frames of every request.
+[`--json`](json.md#read-local) has the same reads.
+
+No simulated car has data for its `kwp2000` modules. The Venza's are silent under `--sim venza`. The Camry's refuse
+every read with NRC 0x11 under `--sim camry`, which is a stand-in: the car was never sent one.
 
 ## `live`
 
