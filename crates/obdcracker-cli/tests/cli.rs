@@ -4914,6 +4914,61 @@ fn the_sim_venza_scans_as_its_profile() {
     );
 }
 
+// The owner's Camry, whose engine speaks no UDS: scan and fingerprint read its OBD-II all the same.
+#[test]
+fn the_sim_camry_scans_as_its_profile() {
+    let log = temp_log("camry");
+    let run = |command: &[&str]| {
+        let mut args = vec!["--sim", "camry", "--profile", "camry", "--audit-log"];
+        args.push(log.to_str().unwrap());
+        args.extend(command);
+        obdcracker(&args)
+    };
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+
+    let scan = run(&["scan"]);
+    assert!(scan.status.success(), "{}", text(&scan.stderr));
+    let stdout = text(&scan.stdout);
+    for line in [
+        "7E8 PID 0C 1167 rpm",
+        "7E8 ECU name ECM-EngineControl",
+        "7E8 MIL off, 0 DTCs, spark ignition",
+        "788 airbag F187 (service 0x22 refused: general reject (0x10))",
+        "78C airbag 2 DTCs (service 0x19 refused: general reject (0x10))",
+    ] {
+        assert!(stdout.lines().any(|got| got == line), "{line}:\n{stdout}");
+    }
+    let stderr = text(&scan.stderr);
+    let skipped = stderr
+        .lines()
+        .filter(|line| line.ends_with(": it isn't plain UDS, which scan needs"))
+        .count();
+    assert_eq!(skipped, 13, "{stderr}");
+
+    let vin = run(&["vin"]);
+    assert!(
+        text(&vin.stdout).contains("matches profile: camry"),
+        "{}",
+        text(&vin.stderr)
+    );
+
+    let fingerprint = run(&["fingerprint"]);
+    let stderr = text(&fingerprint.stderr);
+    assert!(fingerprint.status.success(), "{stderr}");
+    assert_eq!(
+        text(&fingerprint.stdout),
+        "7E8 CALID 306A3400, 50612400\n7E8 CVN   FCAA4CF9, F812E6B1\n"
+    );
+    assert!(stderr.contains("engine module isn't plain UDS"), "{stderr}");
+
+    let read = run(&["read-local", "--module", "engine", "--ident", "88"]);
+    assert_eq!(read.status.code(), Some(1), "{}", text(&read.stderr));
+    assert_eq!(
+        text(&read.stdout),
+        "7E8 engine 1A 88 (service 0x1A refused: service not supported (0x11))\n"
+    );
+}
+
 #[test]
 fn a_profile_that_is_neither_builtin_nor_a_file_lists_the_builtins() {
     let out = obdcracker(&["--dry-run", "--profile", "delorean", "fingerprint"]);
@@ -4921,7 +4976,7 @@ fn a_profile_that_is_neither_builtin_nor_a_file_lists_the_builtins() {
     assert_eq!(out.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("can't read delorean"), "{stderr}");
     assert!(
-        stderr.contains("built-in profiles are: a7, venza"),
+        stderr.contains("built-in profiles are: a7, venza, camry"),
         "{stderr}"
     );
 }
@@ -5032,26 +5087,96 @@ fn fingerprint_reads_whichever_of_engine_and_transmission_the_profile_has() {
 
 #[test]
 fn fingerprint_refuses_a_profile_with_neither_engine_nor_transmission() {
-    let kwp = profile_of_modules(&[("engine", 0x7E0)]).replace("\"uds\"", "\"kwp2000\"");
-    for (name, text, why) in [
+    let file = profile_file(
+        "gateway-only",
+        profile_of_modules(&[("gateway", 0x710)]).as_bytes(),
+    );
+    let out = obdcracker(&[
+        "--dry-run",
+        "--profile",
+        file.to_str().unwrap(),
+        "fingerprint",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("has no engine or transmission module"),
+        "{stderr}"
+    );
+    assert_eq!(out.stdout, b"");
+}
+
+// The calibration IDs and CVNs are OBD-II, so they are read whatever the modules speak.
+#[test]
+fn fingerprint_reads_obd_from_a_car_whose_engine_isnt_uds() {
+    let engine_only = profile_of_modules(&[("engine", 0x7E0)]);
+    let both = profile_of_modules(&[("engine", 0x7E0), ("transmission", 0x7E1)]);
+    let kwp = |text: &str| text.replace("\"uds\"", "\"kwp2000\"");
+    // The engine comes first, so only its protocol changes.
+    let mixed = both.replacen("\"uds\"", "\"kwp2000\"", 1);
+    for (name, text, notes, dids_read) in [
         (
-            "gateway-only",
-            profile_of_modules(&[("gateway", 0x710)]),
-            "has no engine or transmission module",
+            "kwp-engine",
+            kwp(&engine_only),
+            &[
+                "'s engine module isn't plain UDS, so its DIDs aren't read",
+                " has no transmission module, so its DIDs aren't read",
+            ][..],
+            false,
         ),
-        ("kwp-engine", kwp, "engine module isn't plain UDS"),
+        (
+            "kwp-both",
+            kwp(&both),
+            &[
+                "'s engine module isn't plain UDS, so its DIDs aren't read",
+                "'s transmission module isn't plain UDS, so its DIDs aren't read",
+            ],
+            false,
+        ),
+        (
+            "kwp-engine-uds-transmission",
+            mixed,
+            &["'s engine module isn't plain UDS, so its DIDs aren't read"][..],
+            true,
+        ),
     ] {
         let file = profile_file(name, text.as_bytes());
+        let file = file.to_str().unwrap();
+        let log = temp_log(name);
         let out = obdcracker(&[
-            "--dry-run",
+            "--sim",
+            "a7",
             "--profile",
-            file.to_str().unwrap(),
+            file,
+            "--audit-log",
+            log.to_str().unwrap(),
             "fingerprint",
         ]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(2), "{stderr}");
-        assert!(stderr.contains(why), "{stderr}");
-        assert_eq!(out.stdout, b"");
+        assert!(out.status.success(), "{name}: {stderr}");
+        assert!(stdout.contains("7E8 CALID "), "{name}: {stdout}");
+        assert!(stdout.contains("7E8 CVN "), "{name}: {stdout}");
+        assert!(!stdout.contains("engine F1"), "{name}: {stdout}");
+        assert_eq!(
+            stdout.contains("7E9 transmission F187"),
+            dids_read,
+            "{name}: {stdout}"
+        );
+        for note in notes {
+            let note = format!("note: profile {file}{note}");
+            assert!(stderr.contains(&note), "{name}: {stderr}");
+        }
+        let audit = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            !audit.contains(r#""dir":"tx","id":"7E0","payload":"22"#),
+            "{name}: {audit}"
+        );
+        assert_eq!(
+            audit.contains(r#""payload":"22 F1 87""#),
+            dids_read,
+            "{name}: {audit}"
+        );
     }
 }
 

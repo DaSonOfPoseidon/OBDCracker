@@ -248,6 +248,7 @@ impl SimBus {
         let fixture = match name {
             "a7" => include_str!("../fixtures/a7.toml"),
             "venza" => include_str!("../fixtures/venza.toml"),
+            "camry" => include_str!("../fixtures/camry.toml"),
             _ => return Err(ProfileError::UnknownBuiltin(name.to_owned()).into()),
         };
         Self::new(&Profile::builtin(name)?, fixture)

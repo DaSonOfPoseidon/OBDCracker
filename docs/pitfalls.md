@@ -558,7 +558,9 @@ Each entry names the class, what to check, and where it bit us.
 - **A data change makes the docs' sample output false.** Filling in the A7 profile's VAG addresses changed what the
   sim scan prints, but `docs/usage.md` still showed the old counts and `not in profile` lines. When a profile or
   fixture changes, grep `docs/` for the numbers and lines the sim prints, and compare the example with a real run
-  (#211, gate).
+  (#211, gate). A new built-in car also breaks claims about all of them: "the simulated cars hold no answers for their
+  `kwp2000` modules" stayed after the Camry's fixture added some that refuse. Grep for "simulated cars" and "built-in",
+  not only the new car's name (#96, gate).
 - **A dropped check leaves its prose claim behind.** A pitfall still said `--baud` requires `--serial` after the
   `requires` went (#219). A scanning page claimed "every length is checked" although the address table's length was
   never checked (#209). A script header said only a blocker query could fail the script, though a failed `git fetch`

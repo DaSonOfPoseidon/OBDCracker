@@ -1753,15 +1753,21 @@ fn the_venza_profile_gives_its_obd_only_ecus_no_request_of_their_own() {
 // Requests and their replies.
 type Exchanges = Vec<(Vec<u8>, Vec<u8>)>;
 
-// The Venza's recorded replies to UDS requests, by the reply ID and address byte they came from.
-fn venza_module_replies() -> BTreeMap<(u32, Option<u8>), Exchanges> {
+// Each Toyota built-in with the replies its car sent.
+const TOYOTA_REPLIES: [(&str, &str); 2] = [
+    ("venza", include_str!("data/venza-replies.txt")),
+    ("camry", include_str!("data/camry-replies.txt")),
+];
+
+// A car's recorded replies to UDS requests, by the reply ID and address byte they came from.
+fn module_replies(recorded: &str) -> BTreeMap<(u32, Option<u8>), Exchanges> {
     let bytes = |text: &str| -> Vec<u8> {
         text.split(' ')
             .map(|byte| u8::from_str_radix(byte, 16).unwrap())
             .collect()
     };
     let mut modules: BTreeMap<_, Exchanges> = BTreeMap::new();
-    for line in include_str!("data/venza-replies.txt")
+    for line in recorded
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
     {
@@ -1783,52 +1789,60 @@ fn venza_module_replies() -> BTreeMap<(u32, Option<u8>), Exchanges> {
     modules
 }
 
-// Every module the car answered for is in the profile and no other, and a module is kwp2000 exactly
+// Every module a car answered for is in its profile and no other, and a module is kwp2000 exactly
 // when it refused every read as an unsupported service.
 #[test]
-fn the_venza_modules_match_the_cars_replies() {
-    let venza = Profile::builtin("venza").unwrap();
-    let replies = venza_module_replies();
-    let listed: Vec<(u32, Option<u8>)> = venza
-        .modules
-        .iter()
-        .map(|module| (module.response_id, module.extended_address))
-        .collect();
-    let mut sorted = listed.clone();
-    sorted.sort_unstable();
-    assert_eq!(sorted, replies.keys().copied().collect::<Vec<_>>());
-    for (module, key) in venza.modules.iter().zip(listed) {
-        // All, not any: 7F1 refuses only the DTC reads that way.
-        let refuses_all = replies[&key]
+fn the_toyota_modules_match_the_cars_replies() {
+    for (name, recorded) in TOYOTA_REPLIES {
+        let profile = Profile::builtin(name).unwrap();
+        let replies = module_replies(recorded);
+        let listed: Vec<(u32, Option<u8>)> = profile
+            .modules
             .iter()
-            .all(|(request, reply)| reply[..] == [0x7F, request[0], 0x11]);
-        let protocol = if refuses_all {
-            Protocol::Kwp2000
-        } else {
-            Protocol::Uds
-        };
-        assert_eq!(module.protocol, protocol, "{}", module.name);
+            .map(|module| (module.response_id, module.extended_address))
+            .collect();
+        let mut sorted = listed.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            replies.keys().copied().collect::<Vec<_>>(),
+            "{name}"
+        );
+        for (module, key) in profile.modules.iter().zip(listed) {
+            // All, not any: the Venza's 7F1 refuses only the DTC reads that way.
+            let refuses_all = replies[&key]
+                .iter()
+                .all(|(request, reply)| reply[..] == [0x7F, request[0], 0x11]);
+            let protocol = if refuses_all {
+                Protocol::Kwp2000
+            } else {
+                Protocol::Uds
+            };
+            assert_eq!(module.protocol, protocol, "{name} {}", module.name);
+        }
     }
 }
 
-// The profile lists the DIDs the car answered, each with the length it sent, and no others.
+// A profile lists the DIDs its car answered, each with the length it sent, and no others.
 #[test]
-fn the_venza_dids_match_the_cars_replies() {
-    let venza = Profile::builtin("venza").unwrap();
-    let replies = venza_module_replies();
-    for module in &venza.modules {
-        let answered: BTreeMap<u16, usize> = replies
-            [&(module.response_id, module.extended_address)]
-            .iter()
-            .filter(|(_, reply)| reply[0] == 0x62)
-            .map(|(_, reply)| (u16::from_be_bytes([reply[1], reply[2]]), reply.len() - 3))
-            .collect();
-        let listed: BTreeMap<u16, usize> = module
-            .dids
-            .iter()
-            .map(|did| (did.id, usize::from(did.length.unwrap())))
-            .collect();
-        assert_eq!(listed, answered, "{}", module.name);
+fn the_toyota_dids_match_the_cars_replies() {
+    for (name, recorded) in TOYOTA_REPLIES {
+        let profile = Profile::builtin(name).unwrap();
+        let replies = module_replies(recorded);
+        for module in &profile.modules {
+            let answered: BTreeMap<u16, usize> = replies
+                [&(module.response_id, module.extended_address)]
+                .iter()
+                .filter(|(_, reply)| reply[0] == 0x62)
+                .map(|(_, reply)| (u16::from_be_bytes([reply[1], reply[2]]), reply.len() - 3))
+                .collect();
+            let listed: BTreeMap<u16, usize> = module
+                .dids
+                .iter()
+                .map(|did| (did.id, usize::from(did.length.unwrap())))
+                .collect();
+            assert_eq!(listed, answered, "{name} {}", module.name);
+        }
     }
 }
 
@@ -1888,6 +1902,50 @@ fn the_venza_profile_fits_its_placeholder_vin_and_not_others() {
         builtins_matching(&vin::decode(VENZA_VIN).unwrap()),
         ["venza"]
     );
+}
+
+// Made up as VENZA_VIN is, from the Camry's WMI, descriptor section, model year and plant.
+const CAMRY_VIN: &str = "4T1BF1FK7EU000000";
+
+#[test]
+fn the_camry_profile_fits_its_placeholder_vin_and_not_others() {
+    assert!(vin::decode(CAMRY_VIN).unwrap().check_digit().matches());
+    let camry = Profile::builtin("camry").unwrap();
+    assert!(matches(&camry, CAMRY_VIN));
+    // Model years 2012 and 2014, then 2011 and 2015, the facelift.
+    assert!(matches(&camry, "4T1BF1FK0CU000000"));
+    assert!(!matches(&camry, "4T1BF1FK2BU000000"));
+    assert!(!matches(&camry, "4T1BF1FK5FU000000"));
+    // Another Toyota behind the same manufacturer code, the A7 and the Venza.
+    assert!(!matches(&camry, "4T1BD1FKXEU000000"));
+    assert!(!matches(&camry, A7_VIN));
+    assert!(!matches(&camry, VENZA_VIN));
+    assert_eq!(
+        builtins_matching(&vin::decode(CAMRY_VIN).unwrap()),
+        ["camry"]
+    );
+}
+
+#[test]
+fn the_camry_profile_lists_every_module_the_session_found() {
+    let camry = Profile::builtin("camry").unwrap();
+    assert_eq!(camry.modules.len(), 15);
+    let behind_750: Vec<u8> = camry
+        .modules
+        .iter()
+        .filter(|module| module.request_id == 0x750)
+        .map(|module| module.extended_address.unwrap())
+        .collect();
+    assert_eq!(behind_750, [0x2A, 0x40, 0x90, 0xAD]);
+    let policy = camry.narrow(Policy::read_only()).unwrap();
+    let approve =
+        |target, payload: &[u8]| policy.approve(obdcracker_safety::Protocol::Uds, target, payload);
+    let read = [0x22, 0xF1, 0x8C];
+    assert!(approve(Target::physical_extended(0x750, 0x40), &read).is_ok());
+    assert!(approve(Target::physical_extended(0x750, 0x41), &read).is_err());
+    assert!(approve(Target::Physical(0x750), &read).is_err());
+    // The engine is listed as kwp2000 and still has a request ID of its own for OBD-II.
+    assert!(approve(Target::Physical(0x7E0), &[0x09, 0x04]).is_ok());
 }
 
 #[test]

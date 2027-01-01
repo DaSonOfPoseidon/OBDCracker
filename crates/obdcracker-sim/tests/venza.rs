@@ -1,68 +1,23 @@
 //! The simulated Venza against the replies the car sent (#401), both ways.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use common::{Recorded, ask, recorded};
 use obdcracker_profile::{Profile, Protocol as ModuleProtocol};
-use obdcracker_safety::{Policy, Protocol, Target};
+use obdcracker_safety::Target;
 use obdcracker_sim::SimBus;
-use obdcracker_transport::Transport;
 
 const REPLIES: &str = include_str!("../../obdcracker-profile/tests/data/venza-replies.txt");
 const FIXTURE: &str = include_str!("../fixtures/venza.toml");
-
-struct Recorded {
-    source: u32,
-    address: Option<u8>,
-    request: Vec<u8>,
-    reply: Vec<u8>,
-}
-
-fn recorded() -> Vec<Recorded> {
-    let bytes = |text: &str| -> Vec<u8> {
-        text.split(' ')
-            .map(|byte| u8::from_str_radix(byte, 16).unwrap())
-            .collect()
-    };
-    REPLIES
-        .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            let (source, exchange) = line.split_once(' ').unwrap();
-            let (request, reply) = exchange.split_once(" > ").unwrap();
-            let (id, address) = source
-                .split_once('/')
-                .map_or((source, None), |(id, address)| (id, Some(address)));
-            Recorded {
-                source: u32::from_str_radix(id, 16).unwrap(),
-                address: address.map(|a| u8::from_str_radix(a, 16).unwrap()),
-                request: bytes(request),
-                reply: bytes(reply),
-            }
-        })
-        .collect()
-}
-
-// Through the policy narrowed to the profile, which alone reaches a module behind 0x750.
-fn ask(car: &mut SimBus, target: Target, request: &[u8]) -> Vec<(u32, Option<u8>, Vec<u8>)> {
-    let request = Profile::builtin("venza")
-        .unwrap()
-        .narrow(Policy::read_only())
-        .unwrap()
-        .approve(Protocol::Uds, target, request)
-        .unwrap();
-    car.send(&request).unwrap();
-    std::iter::from_fn(|| car.recv(Duration::ZERO).ok())
-        .map(|reply| (reply.source, reply.address, reply.payload))
-        .collect()
-}
 
 #[test]
 fn modules_answer_what_the_car_answered() {
     let profile = Profile::builtin("venza").unwrap();
     let mut car = SimBus::builtin("venza").unwrap();
     let mut asked = 0;
-    for exchange in recorded() {
+    for exchange in recorded(REPLIES) {
         if exchange.request[0] < 0x10 {
             continue;
         }
@@ -80,7 +35,7 @@ fn modules_answer_what_the_car_answered() {
             None => Target::Physical(module.request_id),
         };
         assert_eq!(
-            ask(&mut car, target, &exchange.request),
+            ask("venza", &mut car, target, &exchange.request),
             [(exchange.source, exchange.address, exchange.reply)],
             "{} {:02X?}",
             module.name,
@@ -96,7 +51,7 @@ fn modules_answer_what_the_car_answered() {
 fn obd_ecus_answer_what_the_car_answered() {
     let mut car = SimBus::builtin("venza").unwrap();
     let mut broadcasts: BTreeMap<Vec<u8>, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
-    for exchange in recorded() {
+    for exchange in recorded(REPLIES) {
         if exchange.request[0] < 0x10 {
             broadcasts
                 .entry(exchange.request)
@@ -105,10 +60,11 @@ fn obd_ecus_answer_what_the_car_answered() {
         }
     }
     for (request, car_replies) in broadcasts {
-        let replies: BTreeMap<u32, Vec<u8>> = ask(&mut car, Target::ObdFunctional, &request)
-            .into_iter()
-            .map(|(source, _, reply)| (source, reply))
-            .collect();
+        let replies: BTreeMap<u32, Vec<u8>> =
+            ask("venza", &mut car, Target::ObdFunctional, &request)
+                .into_iter()
+                .map(|(source, _, reply)| (source, reply))
+                .collect();
         // The car also lists mode 09 PIDs a fixture has no key for.
         if request == [0x09, 0x00] {
             assert!(replies.keys().eq(car_replies.keys()), "{replies:X?}");
@@ -128,7 +84,7 @@ fn obd_ecus_answer_what_the_car_answered() {
         }
         assert_eq!(replies, car_replies, "{request:02X?}");
     }
-    let ecus: Vec<u32> = ask(&mut car, Target::ObdFunctional, &[0x01, 0x00])
+    let ecus: Vec<u32> = ask("venza", &mut car, Target::ObdFunctional, &[0x01, 0x00])
         .into_iter()
         .map(|(source, _, _)| source)
         .collect();
@@ -139,7 +95,7 @@ fn obd_ecus_answer_what_the_car_answered() {
 #[test]
 fn the_fixture_holds_nothing_the_car_didnt_show() {
     let profile = Profile::builtin("venza").unwrap();
-    let recorded = recorded();
+    let recorded = recorded(REPLIES);
     let fixture: toml::Table = toml::from_str(FIXTURE).unwrap();
     let ecus = fixture["ecu"].as_array().unwrap();
     let simulated: BTreeSet<&str> = ecus

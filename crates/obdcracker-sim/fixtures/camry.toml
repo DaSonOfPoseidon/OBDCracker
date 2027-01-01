@@ -1,0 +1,106 @@
+# What the owner's 2014 Camry answered in its first read-only session (#96, 2026-12-31). Its VIN is made up;
+# everything else is what the car sent: crates/obdcracker-profile/tests/data/camry-replies.txt keeps the replies, and
+# tests/camry.rs replays them. The mode 01 readings are those of a scan with the engine running.
+#
+# No module sent a value or a DTC over UDS. The kwp2000 ones refuse with 11, as the car did every UDS read, and the two
+# airbag modules with 10. The car was never sent KWP2000's own reads (`read-local`), so the 11 a kwp2000 module answers
+# those with here is a stand-in, not the car's answer.
+
+[[ecu]]
+module = "engine"
+
+[ecu.obd]
+vin = "4T1BF1FK7EU000000"
+calids = ["306A3400", "50612400"]
+cvns = ["FC AA 4C F9", "F8 12 E6 B1"]
+ecu_name = { acronym = "ECM", name = "EngineControl" }
+dtcs = []
+pending_dtcs = []
+permanent_dtcs = []
+freeze_frame = {}
+monitor_ids = ["01", "02", "21", "35", "3D", "42", "81", "A1", "A2", "A3", "A4", "A5"]
+
+[ecu.obd.pids]
+"01" = "00 07 E5 00"
+"03" = "02 00"
+"04" = "5C"
+"05" = "51"
+"06" = "85"
+"07" = "7F"
+"0C" = "12 3C"
+"0D" = "00"
+"0E" = "82"
+"0F" = "3D"
+"10" = "02 4B"
+"11" = "30"
+"13" = "03"
+"15" = "00 FF"
+"1C" = "01"
+"1F" = "00 23"
+"21" = "00 00"
+"24" = "7D 9C 66 A1"
+"2E" = "00"
+"30" = "0C"
+"31" = "02 45"
+"33" = "62"
+"34" = "7D AE 7F F8"
+"3C" = "11 86"
+"3E" = "03 65"
+"41" = "00 07 E5 E5"
+"42" = "36 DA"
+"43" = "00 33"
+"44" = "80 00"
+"45" = "00"
+"47" = "83"
+"49" = "29"
+"4A" = "52"
+"4C" = "30"
+"4D" = "00 00"
+"4E" = "02 48"
+"51" = "01"
+"53" = "4C E5"
+"65" = "02 00"
+
+[[ecu]]
+module = "module 710"
+
+[[ecu]]
+module = "module 721"
+
+[[ecu]]
+module = "module 730"
+
+[[ecu]]
+module = "module 750/2A"
+
+[[ecu]]
+module = "body control"
+
+[[ecu]]
+module = "module 750/90"
+
+[[ecu]]
+module = "module 750/AD"
+
+[[ecu]]
+module = "airbag"
+refuses_with = 0x10
+
+[[ecu]]
+module = "airbag 2"
+refuses_with = 0x10
+
+[[ecu]]
+module = "steering"
+
+[[ecu]]
+module = "brakes"
+
+[[ecu]]
+module = "instruments"
+
+[[ecu]]
+module = "climate"
+
+[[ecu]]
+module = "module 7C6"
