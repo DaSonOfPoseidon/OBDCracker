@@ -635,8 +635,11 @@ of the three options, a value that isn't two hex digits, a repeat, more than 32 
 have or one that isn't `kwp2000`, no profile). `--dry-run` prints the frames of every request.
 [`--json`](json.md#read-local) has the same reads.
 
-No simulated car has data for its `kwp2000` modules. The Venza's are silent under `--sim venza`. The Camry's refuse
-every read with NRC 0x11 under `--sim camry`, which is a stand-in: the car was never sent one.
+No simulated car answers KWP2000's own `read-local` reads for its `kwp2000` modules. The Venza's are silent under
+`--sim venza`. The Camry's refuse every `read-local` request with NRC 0x11 under `--sim camry`, which is a stand-in:
+the car was never sent one. The Camry's engine is still listed as `kwp2000` and its fixture carries its OBD-II data, so
+under `--sim camry` `scan` reports its mode 01 PIDs and `fingerprint` reports its mode 09 calibration IDs and CVNs;
+neither reads its DIDs (`scan` skips a `kwp2000` module, and `fingerprint` leaves its DIDs unread).
 
 ## `live`
 
